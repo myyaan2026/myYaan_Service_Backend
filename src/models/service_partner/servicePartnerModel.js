@@ -10,7 +10,7 @@ const centerSelect = `SELECT service_center_id::INTEGER AS "serviceCenterId",
 
 export const getEnabledServices = async (serviceId = null) => {
     const result = await pool.query(
-        `${serviceSelect} WHERE is_enabled=TRUE AND ($1::int IS NULL OR service_id=$1)
+        `${serviceSelect} WHERE is_enabled=TRUE AND is_globally_enabled=TRUE AND ($1::int IS NULL OR service_id=$1)
          ORDER BY service_type, service_name`,
         [serviceId]
     );
@@ -180,6 +180,10 @@ export const getServicesForPartner = async (userId, requestedServiceCenterId = n
                 service_types.service_code AS "serviceCode",
                 service_types.service_name AS "serviceName",
                 service_types.service_type AS "serviceType",
+                service_types.service_description AS "serviceDescription",
+                service_types.vehicle_category AS "vehicleCategory",
+                service_types.is_enabled AS "isEnabled",
+                service_types.is_globally_enabled AS "isGloballyEnabled",
                 EXISTS (
                     SELECT 1
                     FROM service_center_services mapping
@@ -187,6 +191,14 @@ export const getServicesForPartner = async (userId, requestedServiceCenterId = n
                       ON center.service_center_id=mapping.service_center_id
                     WHERE mapping.service_type_id=service_types.service_id
                 ) AS "isSelected",
+                (
+                    SELECT mapping.created_at
+                    FROM service_center_services mapping
+                    JOIN partner_center center
+                      ON center.service_center_id=mapping.service_center_id
+                    WHERE mapping.service_type_id=service_types.service_id
+                    LIMIT 1
+                ) AS "submittedAt",
                 COALESCE((
                     SELECT json_agg(json_build_object(
                         'subServiceId', sub.sub_service_id,
@@ -202,14 +214,154 @@ export const getServicesForPartner = async (userId, requestedServiceCenterId = n
                         )
                     ) ORDER BY sub.sub_service_name)
                     FROM service_sub_types sub
-                    WHERE sub.service_id=service_types.service_id
+                    WHERE sub.service_id=service_types.service_id AND sub.is_globally_enabled=TRUE
+                      AND (sub.is_enabled=TRUE OR EXISTS (
+                          SELECT 1 FROM service_center_sub_services selected
+                          JOIN partner_center center ON center.service_center_id=selected.service_center_id
+                          WHERE selected.service_id=service_types.service_id
+                            AND selected.sub_service_id=sub.sub_service_id
+                      ))
                 ), '[]'::json) AS "subServices"
+                ,COALESCE((
+                    SELECT json_agg(json_build_object(
+                        'serviceOptionId', option.service_option_id,
+                        'serviceOptionCode', option.service_option_code,
+                        'serviceOptionName', option.service_option_name,
+                        'serviceOptionDescription', option.service_option_description,
+                        'isEnabled', option.is_enabled
+                    ) ORDER BY option.display_order)
+                    FROM (
+                        SELECT DISTINCT ON (o.service_option_code)
+                            o.service_option_id,
+                            o.service_option_code,
+                            o.service_option_name,
+                            o.service_option_description,
+                            o.is_enabled,
+                            o.display_order
+                        FROM service_options o
+                        WHERE o.service_id=service_types.service_id
+                          AND o.is_globally_enabled=TRUE
+                          AND (o.is_enabled=TRUE OR EXISTS (
+                              SELECT 1 FROM service_partner_price_configs cfg
+                              JOIN partner_center center ON center.service_center_id=cfg.service_center_id
+                              WHERE cfg.service_id=service_types.service_id
+                                AND cfg.service_option_id=o.service_option_id
+                          ))
+                        ORDER BY o.service_option_code, o.display_order, o.service_option_id
+                    ) option
+                ), '[]'::json) AS "serviceOptions"
+                ,CASE
+                    WHEN service_types.vehicle_category = 'BIKE' THEN json_build_array('BIKE')
+                    WHEN service_types.vehicle_category = 'CAR' THEN json_build_array('CAR')
+                    WHEN service_types.vehicle_category = 'ANY' THEN json_build_array('BIKE', 'CAR')
+                    ELSE '[]'::json
+                END AS "vehicleTypes"
+                ,CASE
+                    WHEN service_types.service_code = 'PUNCTURE' THEN json_build_array('TUBELESS', 'TUBE')
+                    ELSE '[]'::json
+                END AS "tyreTypes"
+                ,COALESCE((
+                    SELECT json_agg(DISTINCT support.vehicle_category ORDER BY support.vehicle_category)
+                    FROM service_center_vehicle_supports support
+                    JOIN partner_center center ON center.service_center_id=support.service_center_id
+                    WHERE support.service_id=service_types.service_id
+                ), CASE
+                    WHEN EXISTS (
+                        SELECT 1 FROM service_center_services mapping
+                        JOIN partner_center center ON center.service_center_id=mapping.service_center_id
+                        WHERE mapping.service_type_id=service_types.service_id
+                    ) AND service_types.vehicle_category IN ('BIKE', 'CAR')
+                    THEN json_build_array(service_types.vehicle_category)
+                    ELSE '[]'::json
+                END) AS "selectedVehicleTypes"
+                ,COALESCE((
+                    SELECT json_agg(DISTINCT tyre ORDER BY tyre)
+                    FROM service_center_vehicle_supports support
+                    JOIN partner_center center ON center.service_center_id=support.service_center_id
+                    CROSS JOIN unnest(support.tyre_types) AS tyre
+                    WHERE support.service_id=service_types.service_id
+                ), '[]'::json) AS "selectedTyreTypes"
+                ,COALESCE((
+                    SELECT json_agg(json_build_object(
+                        'vehicleCategory', support.vehicle_category,
+                        'tyreTypes', support.tyre_types
+                    ) ORDER BY support.vehicle_category)
+                    FROM service_center_vehicle_supports support
+                    JOIN partner_center center ON center.service_center_id=support.service_center_id
+                    WHERE support.service_id=service_types.service_id
+                ), CASE
+                    WHEN EXISTS (
+                        SELECT 1 FROM service_center_services mapping
+                        JOIN partner_center center ON center.service_center_id=mapping.service_center_id
+                        WHERE mapping.service_type_id=service_types.service_id
+                    ) AND service_types.vehicle_category IN ('BIKE', 'CAR')
+                    THEN json_build_array(json_build_object('vehicleCategory', service_types.vehicle_category, 'tyreTypes', '[]'::json))
+                    ELSE '[]'::json
+                END) AS "vehicleSupports"
+                ,'[]'::json AS "vehicleModels"
          FROM service_types
-         WHERE service_types.is_enabled=TRUE
+         WHERE service_types.is_globally_enabled=TRUE AND (
+             service_types.is_enabled=TRUE OR EXISTS (
+                 SELECT 1 FROM service_center_services mapping
+                 JOIN partner_center center ON center.service_center_id=mapping.service_center_id
+                 WHERE mapping.service_type_id=service_types.service_id
+             )
+         )
          ORDER BY service_types.service_type, service_types.service_name`,
         [userId, requestedServiceCenterId]
     );
     return result.rows;
+};
+
+export const getServiceDetailsForPartner = async ({ userId, serviceCenterId = null, serviceId }) => {
+    const services = await getServicesForPartner(userId, serviceCenterId);
+    const service = services.find((item) => item.serviceId === serviceId && item.isSelected);
+    if (!service) return null;
+
+    const formatDate = (dateStr) => {
+        if (!dateStr) return null;
+        const d = new Date(dateStr);
+        if (Number.isNaN(d.getTime())) return null;
+        const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        const day = d.getDate();
+        const month = months[d.getMonth()];
+        const year = d.getFullYear();
+        let hours = d.getHours();
+        const minutes = String(d.getMinutes()).padStart(2, "0");
+        const ampm = hours >= 12 ? "PM" : "AM";
+        hours = hours % 12;
+        hours = hours ? hours : 12;
+        return `${day} ${month} ${year}, ${String(hours).padStart(2, "0")}:${minutes} ${ampm}`;
+    };
+
+    const selectedSubServices = (service.subServices || [])
+        .filter((sub) => sub.isSelected)
+        .map((sub) => sub.subServiceName);
+
+    const vehicleTypeMap = {
+        BIKE: "Bike",
+        CAR: "Car",
+    };
+    const tyreTypeMap = {
+        TUBELESS: "Tubeless Tyre",
+        TUBE: "Tube Tyre",
+        WITH_TUBE: "Tube Tyre",
+    };
+
+    const selectedVehicleTypes = (service.selectedVehicleTypes || []).map((vt) => vehicleTypeMap[vt] || vt);
+    const selectedTyreTypes = (service.selectedTyreTypes || []).map((tt) => tyreTypeMap[tt] || tt);
+
+    return {
+        ...service,
+        status: service.isEnabled && service.isGloballyEnabled ? "Active" : "Inactive",
+        submittedOn: formatDate(service.submittedAt),
+        serviceTypeSummary: selectedSubServices.join(", "),
+        vehicleTypeSummary: selectedVehicleTypes.join(", "),
+        tyreTypeSummary: selectedTyreTypes.join(", "),
+        selectedSubServices,
+        selectedVehicleTypes,
+        selectedTyreTypes,
+    };
 };
 
 export const saveServiceOffers = ({ userId, serviceCenterId, serviceIds }) =>
@@ -220,7 +372,7 @@ export const saveServiceOffers = ({ userId, serviceCenterId, serviceIds }) =>
         );
         if (!center.rowCount) return { status: "center_not_found" };
         const services = await client.query(
-            `SELECT service_id FROM service_types WHERE service_id=ANY($1::int[]) AND is_enabled=TRUE`, [serviceIds]
+            `SELECT service_id FROM service_types WHERE service_id=ANY($1::int[]) AND is_enabled=TRUE AND is_globally_enabled=TRUE`, [serviceIds]
         );
         if (services.rowCount !== serviceIds.length) return { status: "invalid_services" };
         await client.query("DELETE FROM service_center_services WHERE service_center_id=$1", [serviceCenterId]);
@@ -237,38 +389,185 @@ export const saveMyServiceOffers = async ({ userId, serviceIds }) => {
     return saveServiceOffers({ userId, serviceCenterId: center.serviceCenterId, serviceIds });
 };
 
+export const deleteMyServiceConfiguration = async ({ userId, serviceCenterId = null, serviceId }) => {
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+        const center = await client.query(
+            `SELECT service_center_id FROM service_centers
+             WHERE user_id=$1 AND ($2::bigint IS NULL OR service_center_id=$2) AND is_active=TRUE
+             ORDER BY created_at, service_center_id LIMIT 1`,
+            [userId, serviceCenterId]
+        );
+        if (!center.rowCount) { await client.query("ROLLBACK"); return "center_not_found"; }
+        const resolvedCenterId = Number(center.rows[0].service_center_id);
+
+        const removed = await client.query(
+            `DELETE FROM service_center_services
+             WHERE service_center_id=$1 AND service_type_id=$2
+             RETURNING service_type_id`, [resolvedCenterId, serviceId]
+        );
+        if (!removed.rowCount) { await client.query("ROLLBACK"); return "not_found"; }
+
+        await client.query("DELETE FROM service_center_sub_services WHERE service_center_id=$1 AND service_id=$2", [resolvedCenterId, serviceId]);
+        await client.query("DELETE FROM service_center_vehicle_supports WHERE service_center_id=$1 AND service_id=$2", [resolvedCenterId, serviceId]);
+        await client.query("DELETE FROM service_center_bike_models WHERE service_center_id=$1 AND service_id=$2", [resolvedCenterId, serviceId]);
+        await client.query("DELETE FROM service_center_bike_companies WHERE service_center_id=$1 AND service_id=$2", [resolvedCenterId, serviceId]);
+        await client.query("DELETE FROM service_center_car_models WHERE service_center_id=$1 AND service_id=$2", [resolvedCenterId, serviceId]);
+        await client.query("DELETE FROM service_center_car_companies WHERE service_center_id=$1 AND service_id=$2", [resolvedCenterId, serviceId]);
+        await client.query("DELETE FROM service_partner_price_configs WHERE service_center_id=$1 AND service_id=$2", [resolvedCenterId, serviceId]);
+
+        await client.query(
+            `UPDATE service_partner_onboarding SET is_services_completed=EXISTS(
+                SELECT 1 FROM service_center_services mapping JOIN service_centers center
+                  ON center.service_center_id=mapping.service_center_id
+                WHERE center.user_id=$1 AND center.is_active=TRUE
+            ), updated_at=CURRENT_TIMESTAMP WHERE user_id=$1`, [userId]
+        );
+        await client.query(
+            `UPDATE users SET is_profile_updated=onboarding.is_personal_details_completed
+                    AND onboarding.is_service_center_details_completed AND onboarding.is_services_completed,
+                    updated_at=CURRENT_TIMESTAMP
+             FROM service_partner_onboarding onboarding
+             WHERE users.user_id=onboarding.user_id AND users.user_id=$1`, [userId]
+        );
+        await client.query("COMMIT"); return "deleted";
+    } catch (error) { await client.query("ROLLBACK"); throw error; }
+    finally { client.release(); }
+};
+
 // Stores every offered service together with the delivery modes offered for it.
-export const saveMyServiceConfigurations = async ({ userId, serviceCenterId, services }) =>
+export const saveMyServiceConfigurations = async ({ userId, serviceCenterId, services, replaceAll = false }) =>
     withPartner(userId, async (client) => {
         const center = await client.query(
-            `SELECT 1 FROM service_centers WHERE user_id=$1 AND service_center_id=$2
-             AND is_active=TRUE FOR UPDATE`, [userId, serviceCenterId]
+            `SELECT service_center_id FROM service_centers
+             WHERE user_id=$1 AND ($2::bigint IS NULL OR service_center_id=$2) AND is_active=TRUE
+             ORDER BY created_at, service_center_id LIMIT 1 FOR UPDATE`, [userId, serviceCenterId]
         );
         if (!center.rowCount) return { status: "center_not_found" };
+        const resolvedCenterId = Number(center.rows[0].service_center_id);
+
         const serviceIds = services.map((service) => service.serviceId);
-        const validServices = await client.query(
-            "SELECT service_id FROM service_types WHERE service_id=ANY($1::int[]) AND is_enabled=TRUE", [serviceIds]
+        const validServicesResult = await client.query(
+            `SELECT service_id, service_code, vehicle_category, is_enabled, is_globally_enabled
+             FROM service_types
+             WHERE service_id=ANY($1::int[]) AND is_globally_enabled=TRUE
+               AND (is_enabled=TRUE OR EXISTS (
+                   SELECT 1 FROM service_center_services mapping
+                   WHERE mapping.service_center_id=$2 AND mapping.service_type_id=service_types.service_id
+               ))`,
+            [serviceIds, resolvedCenterId]
         );
-        if (validServices.rowCount !== services.length) return { status: "invalid_services" };
+        if (validServicesResult.rowCount !== services.length) return { status: "invalid_services" };
+
+        const validServicesMap = new Map(validServicesResult.rows.map((row) => [Number(row.service_id), row]));
+
         for (const service of services) {
             const subServices = await client.query(
                 `SELECT sub_service_id FROM service_sub_types
-                 WHERE service_id=$1 AND is_enabled=TRUE AND sub_service_id=ANY($2::int[])`,
-                [service.serviceId, service.subServiceIds]
+                 WHERE service_id=$1 AND sub_service_id=ANY($2::int[]) AND is_globally_enabled=TRUE
+                   AND (is_enabled=TRUE OR EXISTS (
+                       SELECT 1 FROM service_center_sub_services
+                       WHERE service_center_id=$3 AND service_id=$1 AND sub_service_id=service_sub_types.sub_service_id
+                   ))`,
+                [service.serviceId, service.subServiceIds, resolvedCenterId]
             );
             if (subServices.rowCount !== service.subServiceIds.length) return { status: "invalid_sub_services" };
         }
-        await client.query("DELETE FROM service_center_services WHERE service_center_id=$1", [serviceCenterId]);
-        for (const service of services) {
-            await client.query(
-                "INSERT INTO service_center_services(service_center_id,service_type_id) VALUES ($1,$2)",
-                [serviceCenterId, service.serviceId]
-            );
-            await client.query(
-                `INSERT INTO service_center_sub_services(service_center_id,service_id,sub_service_id)
-                 SELECT $1,$2,unnest($3::int[])`,
-                [serviceCenterId, service.serviceId, service.subServiceIds]
-            );
+
+        if (replaceAll) {
+            await client.query("DELETE FROM service_center_services WHERE service_center_id=$1", [resolvedCenterId]);
         }
-        return { status: "saved" };
+
+        for (const service of services) {
+            const serviceRow = validServicesMap.get(service.serviceId);
+            const serviceCode = serviceRow.service_code;
+            const category = serviceRow.vehicle_category;
+
+            await client.query(
+                `INSERT INTO service_center_services (service_center_id, service_type_id, created_at, updated_at)
+                 VALUES ($1, $2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                 ON CONFLICT (service_center_id, service_type_id)
+                 DO UPDATE SET updated_at=CURRENT_TIMESTAMP`,
+                [resolvedCenterId, service.serviceId]
+            );
+
+            await client.query(
+                "DELETE FROM service_center_sub_services WHERE service_center_id=$1 AND service_id=$2",
+                [resolvedCenterId, service.serviceId]
+            );
+            if (service.subServiceIds.length) {
+                await client.query(
+                    `INSERT INTO service_center_sub_services (service_center_id, service_id, sub_service_id)
+                     SELECT $1, $2, unnest($3::int[])`,
+                    [resolvedCenterId, service.serviceId, service.subServiceIds]
+                );
+            }
+
+            let vehicleCategories = [];
+            let tyreTypes = [];
+
+            if (serviceCode === "PUNCTURE") {
+                vehicleCategories = (service.vehicleTypes || []).filter((v) => ["BIKE", "CAR"].includes(v));
+                if (!vehicleCategories.length) vehicleCategories = ["BIKE", "CAR"];
+
+                const tyreNorm = (t) => {
+                    const upper = String(t).toUpperCase();
+                    if (upper.includes("TUBELESS")) return "TUBELESS";
+                    if (upper.includes("TUBE")) return "TUBE";
+                    return null;
+                };
+                tyreTypes = [...new Set((service.tyreTypes || []).map(tyreNorm).filter(Boolean))];
+                if (!tyreTypes.length) tyreTypes = ["TUBELESS", "TUBE"];
+            } else if (serviceCode === "RUNNING_REPAIR") {
+                vehicleCategories = (service.vehicleTypes || []).filter((v) => ["BIKE", "CAR"].includes(v));
+                if (!vehicleCategories.length) vehicleCategories = ["BIKE", "CAR"];
+                tyreTypes = [];
+            } else if (category === "BIKE") {
+                vehicleCategories = ["BIKE"];
+                tyreTypes = [];
+            } else if (category === "CAR") {
+                vehicleCategories = ["CAR"];
+                tyreTypes = [];
+            } else {
+                vehicleCategories = (service.vehicleTypes || []).filter((v) => ["BIKE", "CAR"].includes(v));
+                if (!vehicleCategories.length) vehicleCategories = ["BIKE", "CAR"];
+                tyreTypes = [];
+            }
+
+            await client.query(
+                "DELETE FROM service_center_vehicle_supports WHERE service_center_id=$1 AND service_id=$2",
+                [resolvedCenterId, service.serviceId]
+            );
+            for (const vCat of vehicleCategories) {
+                await client.query(
+                    `INSERT INTO service_center_vehicle_supports (service_center_id, service_id, vehicle_category, tyre_types, created_at, updated_at)
+                     VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                     ON CONFLICT (service_center_id, service_id, vehicle_category)
+                     DO UPDATE SET tyre_types=EXCLUDED.tyre_types, updated_at=CURRENT_TIMESTAMP`,
+                    [resolvedCenterId, service.serviceId, vCat, tyreTypes]
+                );
+            }
+
+            for (const vehicle of service.vehicleModels ?? []) {
+                const isBike = vehicle.vehicleCategory === "BIKE";
+                const modelTable = isBike ? "bike_models" : "car_models";
+                const modelId = isBike ? "bike_model_id" : "car_model_id";
+                const companyId = isBike ? "bike_company_id" : "car_company_id";
+                const companiesTable = isBike ? "service_center_bike_companies" : "service_center_car_companies";
+                const modelsTable = isBike ? "service_center_bike_models" : "service_center_car_models";
+                if (vehicle.modelIds?.length) {
+                    await client.query(`INSERT INTO ${companiesTable}(service_center_id,service_id,${companyId})
+                        SELECT DISTINCT $1,$2,${companyId} FROM ${modelTable} WHERE ${modelId}=ANY($3::int[])
+                        ON CONFLICT DO NOTHING`,
+                        [resolvedCenterId, service.serviceId, vehicle.modelIds]);
+                    await client.query(`INSERT INTO ${modelsTable}(service_center_id,service_id,${companyId},${modelId})
+                        SELECT $1,$2,${companyId},${modelId} FROM ${modelTable} WHERE ${modelId}=ANY($3::int[])
+                        ON CONFLICT DO NOTHING`,
+                        [resolvedCenterId, service.serviceId, vehicle.modelIds]);
+                }
+            }
+        }
+        return { status: "saved", serviceCenterId: resolvedCenterId };
     });
+

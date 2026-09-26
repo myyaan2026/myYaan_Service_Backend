@@ -25,6 +25,7 @@ export const getPartnerSubServices = async (userId, serviceCenterId, serviceId) 
          FROM service_centers center JOIN service_center_services offered
            ON offered.service_center_id=center.service_center_id AND offered.service_type_id=$2
          JOIN service_sub_types sub ON sub.service_id=$2
+         JOIN service_types type ON type.service_id=sub.service_id
          WHERE center.user_id=$3 AND center.service_center_id=$1 AND center.is_active=TRUE
          ORDER BY sub.sub_service_name`, [serviceCenterId, serviceId, userId]
     );
@@ -36,7 +37,11 @@ export const savePartnerSubServices = async ({ userId, serviceCenterId, serviceI
     try {
         await client.query("BEGIN");
         if (!(await ownedOfferedCenter(client, userId, serviceCenterId, serviceId))) { await client.query("ROLLBACK"); return "center_or_service_not_found"; }
-        const valid = await client.query("SELECT sub_service_id FROM service_sub_types WHERE service_id=$1 AND is_enabled=TRUE AND sub_service_id=ANY($2::int[])", [serviceId, subServiceIds]);
+        const valid = await client.query(
+            `SELECT sub.sub_service_id FROM service_sub_types sub
+             WHERE sub.service_id=$1 AND sub.is_enabled=TRUE AND sub.sub_service_id=ANY($2::int[])`,
+            [serviceId, subServiceIds]
+        );
         if (valid.rowCount !== subServiceIds.length) { await client.query("ROLLBACK"); return "invalid_sub_services"; }
         await client.query("DELETE FROM service_center_sub_services WHERE service_center_id=$1 AND service_id=$2", [serviceCenterId, serviceId]);
         await client.query("INSERT INTO service_center_sub_services(service_center_id,service_id,sub_service_id) SELECT $1,$2,unnest($3::int[])", [serviceCenterId, serviceId, subServiceIds]);

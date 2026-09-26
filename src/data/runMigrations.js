@@ -25,6 +25,10 @@ const migrations = [
     "service_partner_creation/add_service_option_display_details.sql",
     "service_partner_creation/add_vehicle_category_to_service_options.sql",
     "service_partner_creation/add_service_center_sub_service_support.sql",
+    "service_partner_creation/create_service_partner_pricing.sql",
+    "service_partner_creation/create_service_vehicle_support.sql",
+    "service_partner_creation/add_global_service_disable_flags.sql",
+    "service_partner_creation/update_service_vehicle_support_and_options.sql",
 ];
 
 const run = async () => {

@@ -2,6 +2,8 @@ import express from "express";
 import { getMyProfile, updateMyProfile } from "../../../controller/profile/userProfileController.js";
 import {
     getMyServiceCenterAddress,
+    getMyServiceDetails,
+    deleteMyService,
     getMyServices,
     updateMyServiceCenterAddress,
     updateMyServices,
@@ -23,6 +25,8 @@ router.put("/service-partners/service-centre-address", updateMyServiceCenterAddr
 
 //Service List and update service offering
 router.get("/service-partners/services", getMyServices);
+router.get("/service-partners/services/details", getMyServiceDetails);
 router.put("/service-partners/services", updateMyServices);
+router.delete("/service-partners/services", deleteMyService);
 
 export default router;

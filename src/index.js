@@ -10,6 +10,10 @@ import servicePartnerProfileRoutes from "./routes/profile/service_partner_profil
 import userRoutes from "./routes/userRoutes.js";
 import userVehicleRoutes from "./routes/vehicle/userVehicleRoutes.js";
 import servicePartnerCapabilitiesRoutes from "./routes/service_partner/capabilities/servicePartnerCapabilitiesRoutes.js";
+import servicePartnerPricingRoutes from "./routes/service_partner/pricing/servicePartnerPricingRoutes.js";
+import servicePartnerConfigurationRoutes from "./routes/service_partner/configuration/servicePartnerConfigurationRoutes.js";
+import servicePartnerVehicleSupportRoutes from "./routes/service_partner/vehicle_support/servicePartnerVehicleSupportRoutes.js";
+import servicePartnerHomeRoutes from "./routes/service_partner/home/servicePartnerHomeRoutes.js";
 import errorHandling from "./middlewares/errorHandler.js";
 
 dotenv.config();
@@ -25,6 +29,10 @@ app.use(cors());
 app.use("/api", userRoutes);
 app.use("/api", userVehicleRoutes);
 app.use("/api", servicePartnerCapabilitiesRoutes);
+app.use("/api", servicePartnerPricingRoutes);
+app.use("/api", servicePartnerConfigurationRoutes);
+app.use("/api", servicePartnerVehicleSupportRoutes);
+app.use("/api", servicePartnerHomeRoutes);
 app.use("/api", deviceRoutes);
 app.use("/api", systemRoutes);
 app.use("/api", servicePartnerRoutes);

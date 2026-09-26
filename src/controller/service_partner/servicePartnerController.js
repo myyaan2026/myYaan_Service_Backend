@@ -1,7 +1,7 @@
 import {
     createServiceCenter, getEnabledServices, getMyServiceCenter, getServicesForPartner,
     getSelectedServices, getServiceCenter, getServiceCenters, getServicePartnerOnboarding,
-    saveMyServiceCenter, saveMyServiceConfigurations, saveMyServiceOffers, saveServiceOffers, updateServiceCenter,
+    deleteMyServiceConfiguration, getServiceDetailsForPartner, saveMyServiceCenter, saveMyServiceConfigurations, saveMyServiceOffers, saveServiceOffers, updateServiceCenter,
 } from "../../models/service_partner/servicePartnerModel.js";
 import { sendResponse } from "../../utils/response.js";
 
@@ -130,11 +130,36 @@ export const updateServiceOffers = async (req,res,next) => {
 };
 
 const parseServiceIds = (body) => [...new Set(Array.isArray(body.serviceIds)?body.serviceIds.map(Number):[])];
+const configuredVehicles = (value) => Array.isArray(value) ? value.map((entry) => ({
+    vehicleCategory: ["BIKE", "CAR"].includes(String(entry?.vehicleCategory ?? "").toUpperCase())
+        ? String(entry.vehicleCategory).toUpperCase() : null,
+    modelIds: [...new Set(Array.isArray(entry?.modelIds) ? entry.modelIds.map(positiveId) : [])],
+})) : [];
 
-export const getMyServices = async (req,res,next) => {
+const normalizeVehicleTypes = (arr) => {
+    if (!Array.isArray(arr)) return [];
+    return [...new Set(arr.map((item) => {
+        const val = String(item ?? "").toUpperCase().trim();
+        if (val === "BIKE") return "BIKE";
+        if (val === "CAR") return "CAR";
+        return null;
+    }).filter(Boolean))];
+};
+
+const normalizeTyreTypes = (arr) => {
+    if (!Array.isArray(arr)) return [];
+    return [...new Set(arr.map((item) => {
+        const val = String(item ?? "").toUpperCase().trim();
+        if (val.includes("TUBELESS")) return "TUBELESS";
+        if (val.includes("TUBE")) return "TUBE";
+        return null;
+    }).filter(Boolean))];
+};
+
+export const getMyServices = async (req, res, next) => {
     const serviceCenterId = req.query.serviceCenterId === undefined ? null : positiveId(req.query.serviceCenterId);
     if (req.query.serviceCenterId !== undefined && !serviceCenterId) {
-        return sendResponse(res,400,"serviceCenterId must be a positive integer");
+        return sendResponse(res, 400, "serviceCenterId must be a positive integer");
     }
     try {
         return sendResponse(
@@ -143,28 +168,83 @@ export const getMyServices = async (req,res,next) => {
             "Service list fetched successfully",
             await getServicesForPartner(req.auth.userId, serviceCenterId),
         );
-    } catch(error){ return next(error); }
+    } catch (error) { return next(error); }
 };
 
-export const updateMyServices = async (req,res,next) => {
-    const serviceCenterId=positiveId(req.body.serviceCenterId);
-    const services=Array.isArray(req.body.services) ? req.body.services.map((service) => ({
-        serviceId: positiveId(service?.serviceId),
-        subServiceIds: [...new Set(Array.isArray(service?.subServiceIds) ? service.subServiceIds.map(positiveId) : [])],
-    })) : [];
-    if(!serviceCenterId) return sendResponse(res,400,"serviceCenterId must be a positive integer");
-    if(!services.length || services.some((service) => !service.serviceId || !service.subServiceIds.length || service.subServiceIds.some((subServiceId) => !subServiceId))) {
-        return sendResponse(res,400,"Provide at least one service with its selected subServiceIds");
+export const getMyServiceDetails = async (req, res, next) => {
+    let serviceCenterId = req.query.serviceCenterId === undefined ? null : positiveId(req.query.serviceCenterId);
+    if (req.query.serviceCenterId !== undefined && !serviceCenterId) {
+        return sendResponse(res, 400, "serviceCenterId must be a positive integer");
     }
-    if(new Set(services.map((service) => service.serviceId)).size !== services.length) {
-        return sendResponse(res,400,"Each serviceId must be included only once");
-    }
+    const serviceId = positiveId(req.query.serviceId);
+    if (!serviceId) return sendResponse(res, 400, "serviceId is required and must be a positive integer");
     try {
-        const result=await saveMyServiceConfigurations({userId:req.auth.userId,serviceCenterId,services});
-        if(result.status==="center_not_found") return sendResponse(res,404,"Service centre details must be completed first");
-        if(result.status==="partner_not_found") return sendResponse(res,404,"Verified service partner not found");
-        if(result.status==="invalid_services") return sendResponse(res,400,"One or more selected services are invalid or disabled");
-        if(result.status==="invalid_sub_services") return sendResponse(res,400,"One or more selected sub-services are invalid or disabled for its service");
-        return sendResponse(res,200,"Services saved successfully");
-    } catch(error){ return next(error); }
+        const service = await getServiceDetailsForPartner({ userId: req.auth.userId, serviceCenterId, serviceId });
+        return service ? sendResponse(res, 200, "Service details fetched successfully", service) : sendResponse(res, 404, "Selected active service not found");
+    } catch (error) { return next(error); }
+};
+
+export const deleteMyService = async (req, res, next) => {
+    const serviceCenterId = req.body.serviceCenterId === undefined ? null : positiveId(req.body.serviceCenterId);
+    if (req.body.serviceCenterId !== undefined && !serviceCenterId) {
+        return sendResponse(res, 400, "serviceCenterId must be a positive integer");
+    }
+    const serviceId = positiveId(req.body.serviceId);
+    if (!serviceId) return sendResponse(res, 400, "serviceId is required and must be a positive integer");
+    try {
+        const result = await deleteMyServiceConfiguration({ userId: req.auth.userId, serviceCenterId, serviceId });
+        if (result === "center_not_found") return sendResponse(res, 404, "Service centre not found");
+        if (result === "not_found") return sendResponse(res, 404, "Selected service not found");
+        return sendResponse(res, 200, "Service deleted successfully");
+    } catch (error) { return next(error); }
+};
+
+export const updateMyServices = async (req, res, next) => {
+    let serviceCenterId = positiveId(req.body.serviceCenterId);
+    if (!serviceCenterId) {
+        const center = await getMyServiceCenter(req.auth.userId);
+        if (center) serviceCenterId = center.serviceCenterId;
+    }
+    if (!serviceCenterId) return sendResponse(res, 404, "Service centre details must be completed first");
+
+    let services = [];
+    if (Array.isArray(req.body.services)) {
+        services = req.body.services.map((service) => ({
+            serviceId: positiveId(service?.serviceId),
+            subServiceIds: [...new Set(Array.isArray(service?.subServiceIds) ? service.subServiceIds.map(positiveId) : [])],
+            vehicleTypes: normalizeVehicleTypes(service?.vehicleTypes ?? service?.supportedVehicles),
+            tyreTypes: normalizeTyreTypes(service?.tyreTypes ?? service?.tyreType),
+            vehicleModels: configuredVehicles(service?.vehicleModels),
+        }));
+    } else if (req.body.serviceId !== undefined) {
+        services = [{
+            serviceId: positiveId(req.body.serviceId),
+            subServiceIds: [...new Set(Array.isArray(req.body.subServiceIds) ? req.body.subServiceIds.map(positiveId) : [])],
+            vehicleTypes: normalizeVehicleTypes(req.body.vehicleTypes ?? req.body.supportedVehicles),
+            tyreTypes: normalizeTyreTypes(req.body.tyreTypes ?? req.body.tyreType),
+            vehicleModels: configuredVehicles(req.body.vehicleModels),
+        }];
+    }
+
+    if (!services.length || services.some((service) => !service.serviceId || !service.subServiceIds.length || service.subServiceIds.some((id) => !id))) {
+        return sendResponse(res, 400, "Provide at least one service with its selected subServiceIds");
+    }
+    if (new Set(services.map((service) => service.serviceId)).size !== services.length) {
+        return sendResponse(res, 400, "Each serviceId must be included only once");
+    }
+
+    try {
+        const result = await saveMyServiceConfigurations({
+            userId: req.auth.userId,
+            serviceCenterId,
+            services,
+            replaceAll: req.body.replaceAll === true,
+        });
+        if (result.status === "center_not_found") return sendResponse(res, 404, "Service centre details must be completed first");
+        if (result.status === "partner_not_found") return sendResponse(res, 404, "Verified service partner not found");
+        if (result.status === "invalid_services") return sendResponse(res, 400, "One or more selected services are invalid or disabled");
+        if (result.status === "invalid_sub_services") return sendResponse(res, 400, "One or more selected sub-services are invalid or disabled for its service");
+        if (result.status === "invalid_vehicle_models") return sendResponse(res, 400, "One or more vehicle models are invalid or do not match the selected service");
+        return sendResponse(res, 200, "Services saved successfully", { serviceCenterId: result.serviceCenterId });
+    } catch (error) { return next(error); }
 };
