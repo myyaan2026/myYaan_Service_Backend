@@ -9,7 +9,6 @@ import servicePartnerRoutes from "./routes/service_partner/servicePartnerRoutes.
 import servicePartnerProfileRoutes from "./routes/profile/service_partner_profile/servicePartnerProfileRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
 import userVehicleRoutes from "./routes/vehicle/userVehicleRoutes.js";
-import servicePartnerCapabilitiesRoutes from "./routes/service_partner/capabilities/servicePartnerCapabilitiesRoutes.js";
 import servicePartnerPricingRoutes from "./routes/service_partner/pricing/servicePartnerPricingRoutes.js";
 import servicePartnerConfigurationRoutes from "./routes/service_partner/configuration/servicePartnerConfigurationRoutes.js";
 import servicePartnerVehicleSupportRoutes from "./routes/service_partner/vehicle_support/servicePartnerVehicleSupportRoutes.js";
@@ -28,7 +27,6 @@ app.use(cors());
 //Routes
 app.use("/api", userRoutes);
 app.use("/api", userVehicleRoutes);
-app.use("/api", servicePartnerCapabilitiesRoutes);
 app.use("/api", servicePartnerPricingRoutes);
 app.use("/api", servicePartnerConfigurationRoutes);
 app.use("/api", servicePartnerVehicleSupportRoutes);

@@ -1,5 +1,6 @@
 import { getMyServiceCenter, getServiceDetailsForPartner, getServicesForPartner } from "../servicePartnerModel.js";
 import { getPartnerVehicleSupport } from "../vehicle_support/servicePartnerVehicleSupportModel.js";
+import { getServicePricing } from "../pricing/servicePartnerPricingModel.js";
 
 export const getPartnerAddedServices = async ({ userId, serviceCenterId = null, serviceId = null }) => {
     let resolvedCenterId = serviceCenterId;
@@ -18,13 +19,18 @@ export const getPartnerAddedServices = async ({ userId, serviceCenterId = null, 
 
     const enriched = await Promise.all(
         addedServices.map(async (service) => {
-            const [details, vehicleSupports] = await Promise.all([
+            const [details, vehicleSupports, pricing] = await Promise.all([
                 getServiceDetailsForPartner({
                     userId,
                     serviceCenterId: resolvedCenterId,
                     serviceId: service.serviceId,
                 }),
                 getPartnerVehicleSupport({
+                    userId,
+                    serviceCenterId: resolvedCenterId,
+                    serviceId: service.serviceId,
+                }),
+                getServicePricing({
                     userId,
                     serviceCenterId: resolvedCenterId,
                     serviceId: service.serviceId,
@@ -65,6 +71,7 @@ export const getPartnerAddedServices = async ({ userId, serviceCenterId = null, 
                 vehicleSupports: vehicleSupports || [],
                 companies: allCompanies,
                 serviceOptions: (service.serviceOptions || []).filter((opt) => opt.isEnabled),
+                pricing: pricing || [],
             };
         })
     );

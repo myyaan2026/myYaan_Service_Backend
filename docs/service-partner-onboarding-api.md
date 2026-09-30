@@ -125,99 +125,94 @@ Or batch service configuration:
 ## Partner service pricing
 
 ```http
-GET /service-partners/pricing/catalog?serviceCenterId=10&serviceId=2&vehicleCategory=BIKE
-GET /service-partners/pricing?serviceCenterId=10&serviceId=2&vehicleCategory=BIKE
+GET /service-partners/pricing/catalog?serviceId=2&vehicleCategory=BIKE
+GET /service-partners/pricing?serviceId=2
 PUT /service-partners/pricing
 ```
 
-The catalog returns service options (only for Bike/Car Service), plus every
-enabled brand and model. The pricing GET returns saved configurations with each
-model's effective price. A price update applies `defaultPrice` to every listed
-model; include `overridePrice` on a model only when it differs. `pickNDropCharge`
-and `homeServiceCharge` are additional charges, not replacements for the service
-price.
+`serviceCenterId` is optional; if omitted, the partner's primary active centre is auto-resolved. `vehicleCategory` is optional in the GET APIs (defaults to `BIKE` for Bike Service, `CAR` for Car Service, or returns all categories).
+
+### Pricing Catalog (`GET /service-partners/pricing/catalog`)
+- For **Bike/Car Service**: Returns active delivery modes (`Walk In`, `PickNDrop`, `Home Service`), service options (`General Service`, `Engine Oil Service`), supported brands (e.g., Bajaj, Hero), all models under each brand, and any existing price configurations.
+- For **Puncture**: Returns active delivery modes, supported vehicle categories, tyre types (`TUBELESS`, `WITH_TUBE`), and existing pricing for each tyre type.
+
+### Bike/Car Service Pricing Update (`PUT /service-partners/pricing`)
+Matches the Walk In Service and Model Pricing UI:
+1. `defaultPrice`: Base price applying to all models of the selected `brandIds`.
+2. `brandIds`: Array of company IDs selected under "Apply to Brands" (e.g. `[4, 1]` for Bajaj & Hero).
+3. `models`: Array of specific model overrides set in "View Model Pricing" (e.g., Platina at ₹150 while default is ₹200). Models without overrides automatically inherit `defaultPrice`.
+4. `pickNDropCharge`: Additional charge for Pick & Drop service (if enabled).
+5. `homeServiceCharge`: Additional charge for Home service (if enabled).
 
 ```json
 {
-  "serviceCenterId": 10,
   "serviceId": 2,
-  "serviceOptionId": 7,
+  "serviceOptionId": 10,
   "vehicleCategory": "BIKE",
   "defaultPrice": 200,
-  "pickNDropCharge": 200,
-  "homeServiceCharge": 500,
+  "pickNDropCharge": 100,
+  "homeServiceCharge": 150,
+  "brandIds": [4, 1],
   "models": [
-    { "modelId": 12 },
-    { "modelId": 13, "overridePrice": 250 }
+    { "modelId": 21, "overridePrice": 150 }
   ]
 }
 ```
 
-For `PUNCTURE`, omit `serviceOptionId`, send `vehicleCategory` as `BIKE` or
-`CAR`, and set `tyreType` to `TUBELESS` or `WITH_TUBE`; save one price record
-for each tyre type. For `RUNNING_REPAIR`, omit both `serviceOptionId` and
-`tyreType`; its selected delivery modes should be PickNDrop and/or Home Service.
+### Puncture Pricing Update (`PUT /service-partners/pricing`)
+Configure pricing for Tubeless Tyre and Tube Tyre (Walk In base price, plus Pick & Drop and Home Service charges).
 
-### Complete pricing requests
-
-The two GET APIs do not use a request body. Use these query parameters:
-
-```http
-GET /service-partners/pricing/catalog?serviceCenterId=10&serviceId=2&vehicleCategory=BIKE
-GET /service-partners/pricing?serviceCenterId=10&serviceId=2&vehicleCategory=BIKE
-```
-
-`PUT /service-partners/pricing` — Bike/Car Service. `serviceOptionId` is taken
-from the catalog response. The `models` array is the complete selected set for
-that option/category; an omitted `overridePrice` uses `defaultPrice`.
-
+Single tyre type:
 ```json
 {
-  "serviceCenterId": 10,
-  "serviceId": 2,
-  "serviceOptionId": 7,
-  "vehicleCategory": "BIKE",
-  "defaultPrice": 200,
-  "pickNDropCharge": 200,
-  "homeServiceCharge": 500,
-  "models": [
-    { "modelId": 12 },
-    { "modelId": 13 },
-    { "modelId": 14, "overridePrice": 250 }
-  ]
-}
-```
-
-`PUT /service-partners/pricing` — Puncture. Create one record for each tyre
-type. There is no `serviceOptionId` for Puncture.
-
-```json
-{
-  "serviceCenterId": 10,
   "serviceId": 6,
   "vehicleCategory": "BIKE",
   "tyreType": "TUBELESS",
   "defaultPrice": 100,
-  "pickNDropCharge": 100,
-  "homeServiceCharge": 150,
-  "models": []
+  "pickNDropCharge": 50,
+  "homeServiceCharge": 100
 }
 ```
 
-`PUT /service-partners/pricing` — Running Repair. There is no
-`serviceOptionId` or `tyreType`.
-
+Or batch save both tyre types:
 ```json
 {
-  "serviceCenterId": 10,
-  "serviceId": 5,
-  "vehicleCategory": "CAR",
-  "defaultPrice": 499,
-  "pickNDropCharge": 200,
-  "homeServiceCharge": 500,
-  "models": []
+  "serviceId": 6,
+  "vehicleCategory": "BIKE",
+  "pricing": [
+    {
+      "tyreType": "TUBELESS",
+      "defaultPrice": 100,
+      "pickNDropCharge": 50,
+      "homeServiceCharge": 100
+    },
+    {
+      "tyreType": "WITH_TUBE",
+      "defaultPrice": 80,
+      "pickNDropCharge": 50,
+      "homeServiceCharge": 100
+    }
+  ]
 }
 ```
+### Running Repair Pricing Update (`PUT /service-partners/pricing`)
+Configure pricing for Running Repair (`serviceId: 5`). No `serviceOptionId` is needed:
+```json
+{
+  "serviceId": 5,
+  "vehicleCategory": "BIKE",
+  "defaultPrice": 150,
+  "pickNDropCharge": 50,
+  "homeServiceCharge": 50,
+  "brandIds": [4, 1],
+  "models": [
+    { "modelId": 21, "overridePrice": 180 }
+  ]
+}
+```
+
+> **Pricing Isolation Rule:**
+> Puncture and Running Repair are top-level primary services. They must **never** be configured or priced under Bike Service or Car Service. If a partner offers Puncture or Running Repair, they enable them in `PUT /service-partners/services` and configure their prices directly under `serviceId: 6` (Puncture) and `serviceId: 5` (Running Repair).
 
 ## Service configuration (Walk In, Home Service, PickNDrop)
 
@@ -272,6 +267,8 @@ The company-catalog response returns only the list of companies along with `isSu
     {
       "companyId": 1,
       "companyName": "Hero",
+      "companyShortName": "HERO",
+      "logoUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/00/Hero_MotoCorp_Logo.svg/500px-Hero_MotoCorp_Logo.svg.png",
       "isSupported": true,
       "isSelected": true,
       "isProvided": true
@@ -279,6 +276,8 @@ The company-catalog response returns only the list of companies along with `isSu
     {
       "companyId": 2,
       "companyName": "Honda",
+      "companyShortName": "HONDA",
+      "logoUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7b/Honda_Logo.svg/500px-Honda_Logo.svg.png",
       "isSupported": false,
       "isSelected": false,
       "isProvided": false
@@ -480,7 +479,9 @@ Response (`GET /service-partners/home/services`):
           "companies": [
             {
               "companyId": 4,
-              "companyName": "Bajaj"
+              "companyName": "Bajaj",
+              "companyShortName": "BAJAJ",
+              "logoUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/70/Bajaj_Auto_Logo.svg/500px-Bajaj_Auto_Logo.svg.png"
             }
           ]
         }
@@ -489,6 +490,8 @@ Response (`GET /service-partners/home/services`):
         {
           "companyId": 4,
           "companyName": "Bajaj",
+          "companyShortName": "BAJAJ",
+          "logoUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/70/Bajaj_Auto_Logo.svg/500px-Bajaj_Auto_Logo.svg.png",
           "vehicleCategory": "BIKE"
         }
       ],

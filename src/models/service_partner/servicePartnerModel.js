@@ -241,6 +241,11 @@ export const getServicesForPartner = async (userId, requestedServiceCenterId = n
                         FROM service_options o
                         WHERE o.service_id=service_types.service_id
                           AND o.is_globally_enabled=TRUE
+                          AND service_types.service_code NOT IN ('PUNCTURE', 'RUNNING_REPAIR')
+                          AND (
+                              service_types.service_code NOT IN ('BIKE_SERVICE', 'CAR_SERVICE')
+                              OR o.service_option_code NOT IN ('PUNCTURE', 'RUNNING_REPAIR')
+                          )
                           AND (o.is_enabled=TRUE OR EXISTS (
                               SELECT 1 FROM service_partner_price_configs cfg
                               JOIN partner_center center ON center.service_center_id=cfg.service_center_id

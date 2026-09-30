@@ -3,7 +3,8 @@
 ALTER TABLE bike_models ADD COLUMN IF NOT EXISTS vehicle_type VARCHAR(20);
 UPDATE bike_models AS model
 SET vehicle_type = CASE
-    WHEN company.company_short_name IN ('ATHER', 'OLA_ELECTRIC') THEN 'ELECTRIC_BIKE'
+    WHEN company.company_short_name IN ('ATHER', 'OLA_ELECTRIC', 'REVOLT', 'ULTRAVIOLETTE', 'SIMPLE_ENERGY', 'AMPERE', 'PURE_EV', 'OKINAWA', 'HERO_ELECTRIC', 'TORK') THEN 'ELECTRIC_BIKE'
+    WHEN model.model_short_name IN ('CHETAK', 'IQUBE', 'TVS_X', 'VIDA_V1_PRO', 'VIDA_V1_PLUS', 'CE_04', 'CE_02') THEN 'ELECTRIC_BIKE'
     ELSE 'BIKE'
 END
 FROM bike_companies AS company
@@ -17,8 +18,13 @@ ALTER TABLE bike_models ADD CONSTRAINT bike_models_vehicle_type_check
 ALTER TABLE car_models ADD COLUMN IF NOT EXISTS vehicle_type VARCHAR(20);
 UPDATE car_models
 SET vehicle_type = CASE
-    WHEN model_short_name IN ('COMET_EV', 'WINDSOR_EV', 'EC3', 'ATTO_3', 'SEAL', 'EMAX_7')
-        THEN 'ELECTRIC_CAR'
+    WHEN model_short_name IN (
+        'COMET_EV', 'WINDSOR_EV', 'ZS_EV', 'EC3', 'ATTO_3', 'SEAL', 'EMAX_7', 'E6',
+        'TIAGO_EV', 'TIGOR_EV', 'PUNCH_EV', 'NEXON_EV', 'CURVV_EV', 'XUV400_EV',
+        'E2O_PLUS', 'KONA_ELECTRIC', 'IONIQ_5', 'EV6', 'EV9', 'IX1', 'I4', 'I7',
+        'IX', 'EQA', 'EQB', 'EQE_SUV', 'EQS', 'E_TRON', 'E_TRON_GT', 'EX40',
+        'C40_RECHARGE', 'I_PACE', 'TAYCAN', 'COOPER_SE'
+    ) THEN 'ELECTRIC_CAR'
     ELSE 'CAR'
 END
 WHERE vehicle_type IS NULL;
