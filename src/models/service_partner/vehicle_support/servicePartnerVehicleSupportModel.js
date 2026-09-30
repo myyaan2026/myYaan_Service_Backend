@@ -21,6 +21,8 @@ export const getVehicleCompanyCatalog = async (options) => {
          )
          SELECT company.${c.companyId}::INTEGER AS "companyId",
                 company.company_name AS "companyName",
+                company.company_short_name AS "companyShortName",
+                company.logo_url AS "logoUrl",
                 EXISTS (
                     SELECT 1 FROM ${c.companyMap} mapping
                     JOIN partner_center center ON center.service_center_id=mapping.service_center_id
@@ -58,7 +60,9 @@ export const getPartnerVehicleSupport = async ({ userId, serviceCenterId = null,
                 COALESCE((
                     SELECT json_agg(json_build_object(
                         'companyId', company.bike_company_id,
-                        'companyName', company.company_name
+                        'companyName', company.company_name,
+                        'companyShortName', company.company_short_name,
+                        'logoUrl', company.logo_url
                     ) ORDER BY company.company_name)
                     FROM service_center_bike_companies mapping
                     JOIN bike_companies company ON company.bike_company_id=mapping.bike_company_id
@@ -70,7 +74,9 @@ export const getPartnerVehicleSupport = async ({ userId, serviceCenterId = null,
                 COALESCE((
                     SELECT json_agg(json_build_object(
                         'companyId', company.car_company_id,
-                        'companyName', company.company_name
+                        'companyName', company.company_name,
+                        'companyShortName', company.company_short_name,
+                        'logoUrl', company.logo_url
                     ) ORDER BY company.company_name)
                     FROM service_center_car_companies mapping
                     JOIN car_companies company ON company.car_company_id=mapping.car_company_id

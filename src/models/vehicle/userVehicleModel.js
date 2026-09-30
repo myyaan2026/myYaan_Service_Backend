@@ -9,7 +9,9 @@ const vehicleFields = ({ vehicleType, companyId, modelId }) => vehicleType.inclu
 const vehicleSelect = `SELECT detail.vehicle_id AS "vehicleId", detail.vehicle_type AS "vehicleType",
     detail.vehicle_number AS "vehicleNumber", detail.is_primary AS "isPrimary",
     COALESCE(bikeCompany.company_name, carCompany.company_name) AS "companyName",
+    COALESCE(bikeCompany.logo_url, carCompany.logo_url) AS "logoUrl",
     COALESCE(bikeModel.model_name, carModel.model_name) AS "modelName",
+    COALESCE(bikeModel.image_url, carModel.image_url) AS "imageUrl",
     COALESCE(detail.bike_company_id, detail.car_company_id) AS "companyId",
     COALESCE(detail.bike_model_id, detail.car_model_id) AS "modelId",
     detail.created_at AS "createdAt", detail.updated_at AS "updatedAt"
@@ -22,7 +24,8 @@ const vehicleSelect = `SELECT detail.vehicle_id AS "vehicleId", detail.vehicle_t
 export const getVehicleCompanies = async (vehicleType) => {
     const c = catalogForType(vehicleType);
     const result = await pool.query(`SELECT company.${c.companyId} AS "companyId", company.company_name AS "companyName",
-        company.company_short_name AS "companyShortName", company.company_long_name AS "companyLongName"
+        company.company_short_name AS "companyShortName", company.company_long_name AS "companyLongName",
+        company.logo_url AS "logoUrl"
         FROM ${c.companies} company WHERE company.is_enabled=TRUE AND EXISTS
         (SELECT 1 FROM ${c.models} model WHERE model.${c.companyId}=company.${c.companyId}
          AND model.is_enabled=TRUE AND model.vehicle_type=$1) ORDER BY company.company_name`, [vehicleType]);
@@ -34,8 +37,10 @@ export const getVehicleModels = async (vehicleType, companyId = null) => {
     const filter = companyId ? ` AND model.${c.companyId}=$2` : "";
     if (companyId) values.push(companyId);
     const result = await pool.query(`SELECT model.${c.modelId} AS "modelId", model.model_name AS "modelName",
-        model.model_short_name AS "modelShortName", model.model_long_name AS "modelLongName", model.engine_cc AS "engineCc",
-        company.${c.companyId} AS "companyId", company.company_name AS "companyName"
+        model.model_short_name AS "modelShortName", model.model_long_name AS "modelLongName",
+        model.image_url AS "imageUrl", model.engine_cc AS "engineCc",
+        company.${c.companyId} AS "companyId", company.company_name AS "companyName",
+        company.logo_url AS "logoUrl"
         FROM ${c.models} model JOIN ${c.companies} company ON company.${c.companyId}=model.${c.companyId}
         WHERE model.is_enabled=TRUE AND company.is_enabled=TRUE AND model.vehicle_type=$1${filter}
         ORDER BY company.company_name, model.model_name`, values);
