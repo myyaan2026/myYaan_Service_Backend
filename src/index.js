@@ -13,6 +13,11 @@ import servicePartnerPricingRoutes from "./routes/service_partner/pricing/servic
 import servicePartnerConfigurationRoutes from "./routes/service_partner/configuration/servicePartnerConfigurationRoutes.js";
 import servicePartnerVehicleSupportRoutes from "./routes/service_partner/vehicle_support/servicePartnerVehicleSupportRoutes.js";
 import servicePartnerHomeRoutes from "./routes/service_partner/home/servicePartnerHomeRoutes.js";
+import servicePartnerTimingSlotsRoutes from "./routes/service_partner/timing_slots/servicePartnerTimingSlotsRoutes.js";
+import servicePartnerBookingRoutes from "./routes/service_partner/booking/servicePartnerBookingRoutes.js";
+import servicePartnerBankDetailsRoutes from "./routes/service_partner/bank_details/servicePartnerBankDetailsRoutes.js";
+import servicePartnerWalletRoutes from "./routes/service_partner/wallet/servicePartnerWalletRoutes.js";
+import { startMidnightSettlementCron } from "./cron/midnightSettlementCron.js";
 import errorHandling from "./middlewares/errorHandler.js";
 
 dotenv.config();
@@ -24,6 +29,9 @@ const app = express();
 app.use(express.json());
 app.use(cors());
 
+//Start automated midnight settlement cron
+startMidnightSettlementCron();
+
 //Routes
 app.use("/api", userRoutes);
 app.use("/api", userVehicleRoutes);
@@ -31,6 +39,10 @@ app.use("/api", servicePartnerPricingRoutes);
 app.use("/api", servicePartnerConfigurationRoutes);
 app.use("/api", servicePartnerVehicleSupportRoutes);
 app.use("/api", servicePartnerHomeRoutes);
+app.use("/api", servicePartnerTimingSlotsRoutes);
+app.use("/api", servicePartnerBookingRoutes);
+app.use("/api", servicePartnerBankDetailsRoutes);
+app.use("/api", servicePartnerWalletRoutes);
 app.use("/api", deviceRoutes);
 app.use("/api", systemRoutes);
 app.use("/api", servicePartnerRoutes);

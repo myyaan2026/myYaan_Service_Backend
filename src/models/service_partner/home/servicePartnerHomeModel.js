@@ -1,6 +1,18 @@
-import { getMyServiceCenter, getServiceDetailsForPartner, getServicesForPartner } from "../servicePartnerModel.js";
-import { getPartnerVehicleSupport } from "../vehicle_support/servicePartnerVehicleSupportModel.js";
-import { getServicePricing } from "../pricing/servicePartnerPricingModel.js";
+import { getMyServiceCenter, getServicesForPartner } from "../servicePartnerModel.js";
+
+const formatSubmittedDate = (date) => {
+    if (!date) return null;
+    const d = new Date(date);
+    if (isNaN(d.getTime())) return null;
+    const day = String(d.getDate()).padStart(2, "0");
+    const month = d.toLocaleString("en-US", { month: "short" });
+    const year = d.getFullYear();
+    const hours = d.getHours();
+    const minutes = String(d.getMinutes()).padStart(2, "0");
+    const ampm = hours >= 12 ? "PM" : "AM";
+    const hour12 = hours % 12 || 12;
+    return `${day} ${month} ${year}, ${String(hour12).padStart(2, "0")}:${minutes} ${ampm}`;
+};
 
 export const getPartnerAddedServices = async ({ userId, serviceCenterId = null, serviceId = null }) => {
     let resolvedCenterId = serviceCenterId;
@@ -17,65 +29,36 @@ export const getPartnerAddedServices = async ({ userId, serviceCenterId = null, 
         addedServices = addedServices.filter((s) => s.serviceId === Number(serviceId));
     }
 
-    const enriched = await Promise.all(
-        addedServices.map(async (service) => {
-            const [details, vehicleSupports, pricing] = await Promise.all([
-                getServiceDetailsForPartner({
-                    userId,
-                    serviceCenterId: resolvedCenterId,
-                    serviceId: service.serviceId,
-                }),
-                getPartnerVehicleSupport({
-                    userId,
-                    serviceCenterId: resolvedCenterId,
-                    serviceId: service.serviceId,
-                }),
-                getServicePricing({
-                    userId,
-                    serviceCenterId: resolvedCenterId,
-                    serviceId: service.serviceId,
-                }),
-            ]);
+    return addedServices.map((service) => {
+        const selectedSubServices = (service.subServices || []).filter((sub) => sub.isSelected);
+        const serviceTypeSummary = selectedSubServices.map((s) => s.subServiceName).join(", ");
+        const vehicleTypeSummary = (service.selectedVehicleTypes || [])
+            .map((v) => (v === "BIKE" ? "Bike" : v === "CAR" ? "Car" : v))
+            .join(", ");
+        const tyreTypeSummary = (service.selectedTyreTypes || [])
+            .map((t) => (t === "TUBELESS" ? "Tubeless Tyre" : t === "TUBE" || t === "WITH_TUBE" ? "Tube Tyre" : t))
+            .join(", ");
 
-            const allCompanies = (vehicleSupports || []).flatMap((support) =>
-                (support.companies || []).map((company) => ({
-                    ...company,
-                    vehicleCategory: support.vehicleCategory,
-                }))
-            );
-
-            const selectedSubServicesList = (service.subServices || []).filter((sub) => sub.isSelected);
-
-            return {
-                serviceCenterId: service.serviceCenterId,
-                serviceId: service.serviceId,
-                serviceCode: service.serviceCode,
-                serviceName: service.serviceName,
-                serviceType: service.serviceType,
-                serviceDescription: service.serviceDescription,
-                vehicleCategory: service.vehicleCategory,
-                isEnabled: service.isEnabled,
-                isGloballyEnabled: service.isGloballyEnabled,
-                status: details?.status || (service.isEnabled && service.isGloballyEnabled ? "Active" : "Inactive"),
-                submittedAt: service.submittedAt,
-                submittedOn: details?.submittedOn || null,
-                serviceTypeSummary: details?.serviceTypeSummary || selectedSubServicesList.map((s) => s.subServiceName).join(", "),
-                vehicleTypeSummary: details?.vehicleTypeSummary || (details?.selectedVehicleTypes || []).join(", "),
-                tyreTypeSummary: details?.tyreTypeSummary || (details?.selectedTyreTypes || []).join(", "),
-                selectedSubServices: details?.selectedSubServices || selectedSubServicesList.map((s) => s.subServiceName),
-                subServices: selectedSubServicesList,
-                selectedVehicleTypes: details?.selectedVehicleTypes || [],
-                vehicleTypes: service.vehicleTypes || [],
-                selectedTyreTypes: details?.selectedTyreTypes || [],
-                tyreTypes: service.tyreTypes || [],
-                vehicleSupports: vehicleSupports || [],
-                companies: allCompanies,
-                serviceOptions: (service.serviceOptions || []).filter((opt) => opt.isEnabled),
-                pricing: pricing || [],
-            };
-        })
-    );
-
-    return enriched;
+        return {
+            serviceCenterId: resolvedCenterId,
+            serviceId: service.serviceId,
+            serviceCode: service.serviceCode,
+            serviceName: service.serviceName,
+            serviceType: service.serviceType,
+            status: service.isEnabled && service.isGloballyEnabled ? "Active" : "Inactive",
+            submittedAt: service.submittedAt,
+            submittedOn: formatSubmittedDate(service.submittedAt),
+            serviceTypeSummary,
+            vehicleTypeSummary,
+            tyreTypeSummary,
+            subServices: selectedSubServices.map((sub) => ({
+                subServiceId: sub.subServiceId,
+                subServiceCode: sub.subServiceCode,
+                subServiceName: sub.subServiceName,
+            })),
+            vehicleTypes: service.selectedVehicleTypes || [],
+            tyreTypes: service.selectedTyreTypes || [],
+        };
+    });
 };
 
