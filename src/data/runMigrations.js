@@ -30,6 +30,8 @@ const migrations = [
     "service_partner_creation/add_global_service_disable_flags.sql",
     "service_partner_creation/update_service_vehicle_support_and_options.sql",
     "service_partner_creation/remove_puncture_and_running_from_bike_car.sql",
+    "service_partner_creation/create_service_center_timing_slots.sql",
+    "service_partner_creation/create_partner_bookings_wallet_and_bank.sql",
 ];
 
 const run = async () => {

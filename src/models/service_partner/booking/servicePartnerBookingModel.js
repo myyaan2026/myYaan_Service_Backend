@@ -1,0 +1,539 @@
+import pool from "../../../config/db.js";
+import { sendFcmNotificationToUser } from "../../../utils/fcmNotification.js";
+import { creditPartnerWallet } from "../wallet/servicePartnerWalletModel.js";
+
+const BOOKING_SELECT_SQL = `
+    SELECT sb.booking_id, sb.booking_number, sb.booking_date, sb.booking_time_slot,
+           sb.slot_start_time, sb.slot_end_time,
+           sb.booking_status, sb.payment_status, sb.payment_mode,
+           sb.base_price, sb.delivery_charge, sb.discount_amount, sb.commission_amount,
+           sb.extra_amount, sb.extra_amount_reason, sb.final_amount,
+           sb.paid_amount, sb.due_amount,
+           sb.service_started_at, sb.service_completed_at, sb.created_at,
+           u.user_id AS customer_user_id, u.mobile AS customer_mobile,
+           up.first_name, up.last_name, up.profile_pic_url,
+           uvd.vehicle_number, uvd.vehicle_type,
+           COALESCE(bc.company_name, cc.company_name) AS company_name,
+           COALESCE(bc.logo_url, cc.logo_url) AS company_logo_url,
+           COALESCE(bm.model_name, cm.model_name) AS model_name,
+           COALESCE(bm.image_url, cm.image_url) AS model_image_url,
+           st.service_id, st.service_name, st.service_code,
+           sst.sub_service_id, sst.sub_service_code, sst.sub_service_name,
+           so.service_option_id, so.service_option_name
+    FROM service_bookings sb
+    JOIN users u ON u.user_id = sb.user_id
+    LEFT JOIN user_profiles up ON up.user_id = u.user_id
+    LEFT JOIN user_vehicle_details uvd ON uvd.vehicle_id = sb.vehicle_id
+    LEFT JOIN bike_companies bc ON bc.bike_company_id = uvd.bike_company_id
+    LEFT JOIN bike_models bm ON bm.bike_model_id = uvd.bike_model_id
+    LEFT JOIN car_companies cc ON cc.car_company_id = uvd.car_company_id
+    LEFT JOIN car_models cm ON cm.car_model_id = uvd.car_model_id
+    LEFT JOIN service_types st ON st.service_id = sb.service_id
+    LEFT JOIN service_sub_types sst ON sst.sub_service_id = sb.sub_service_id
+    LEFT JOIN service_options so ON so.service_option_id = sb.service_option_id
+`;
+
+export const formatBookingRow = (row) => ({
+    bookingId: Number(row.booking_id),
+    bookingNumber: row.booking_number,
+    bookingDate: row.booking_date instanceof Date ? row.booking_date.toISOString().split("T")[0] : String(row.booking_date).split("T")[0],
+    bookingTimeSlot: row.booking_time_slot,
+    slotStartTime: row.slot_start_time,
+    slotEndTime: row.slot_end_time,
+    bookingStatus: row.booking_status,
+    paymentStatus: row.payment_status,
+    paymentMode: row.payment_mode,
+    customer: {
+        userId: Number(row.customer_user_id),
+        name: [row.first_name, row.last_name].filter(Boolean).join(" ").trim() || "Customer",
+        mobile: row.customer_mobile,
+        profilePicUrl: row.profile_pic_url || null,
+    },
+    vehicle: {
+        vehicleType: row.vehicle_type || null,
+        vehicleNumber: row.vehicle_number || null,
+        companyName: row.company_name || null,
+        companyLogoUrl: row.company_logo_url || null,
+        modelName: row.model_name || null,
+        modelImageUrl: row.model_image_url || null,
+    },
+    service: {
+        serviceId: Number(row.service_id),
+        serviceName: row.service_name,
+        serviceCode: row.service_code,
+        subService: row.sub_service_id ? {
+            subServiceId: Number(row.sub_service_id),
+            subServiceCode: row.sub_service_code,
+            subServiceName: row.sub_service_name,
+        } : null,
+        serviceOption: row.service_option_id ? {
+            serviceOptionId: Number(row.service_option_id),
+            serviceOptionName: row.service_option_name,
+        } : null,
+    },
+    pricing: {
+        basePrice: Number(row.base_price || 0),
+        deliveryCharge: Number(row.delivery_charge || 0),
+        discountAmount: Number(row.discount_amount || 0),
+        commissionAmount: Number(row.commission_amount || 0),
+        extraAmount: Number(row.extra_amount || 0),
+        extraAmountReason: row.extra_amount_reason || null,
+        totalAmount: Number(row.final_amount || 0),
+        paidAmount: Number(row.paid_amount || 0),
+        dueAmount: Number(row.due_amount || 0),
+    },
+    timing: {
+        serviceStartedAt: row.service_started_at || null,
+        serviceCompletedAt: row.service_completed_at || null,
+        createdAt: row.created_at,
+    },
+});
+
+/**
+ * Returns Home screen bookings overview:
+ * - lastBooking: last previous / completed / cancelled booking
+ * - latestUpcomingBooking: nearest upcoming or in-progress booking
+ */
+export const getPartnerHomeBookingsOverview = async ({ serviceCenterId }) => {
+    // 1. Last completed or previous booking
+    const lastBookingResult = await pool.query(
+        `${BOOKING_SELECT_SQL}
+         WHERE sb.service_center_id = $1
+           AND (sb.booking_status IN ('COMPLETED', 'CANCELLED')
+                OR (sb.booking_date < CURRENT_DATE AND sb.booking_status NOT IN ('IN_PROGRESS')))
+         ORDER BY sb.booking_date DESC, sb.slot_end_time DESC, sb.booking_id DESC
+         LIMIT 1`,
+        [serviceCenterId]
+    );
+
+    // 2. Latest upcoming booking (CONFIRMED, IN_PROGRESS, or scheduled PENDING)
+    const upcomingResult = await pool.query(
+        `${BOOKING_SELECT_SQL}
+         WHERE sb.service_center_id = $1
+           AND sb.booking_status IN ('CONFIRMED', 'IN_PROGRESS', 'PENDING')
+           AND (sb.booking_date >= CURRENT_DATE OR sb.booking_status = 'IN_PROGRESS')
+         ORDER BY (CASE WHEN sb.booking_status = 'IN_PROGRESS' THEN 0 ELSE 1 END),
+                  sb.booking_date ASC, sb.slot_start_time ASC, sb.booking_id ASC
+         LIMIT 1`,
+        [serviceCenterId]
+    );
+
+    return {
+        lastBooking: lastBookingResult.rowCount ? formatBookingRow(lastBookingResult.rows[0]) : null,
+        latestUpcomingBooking: upcomingResult.rowCount ? formatBookingRow(upcomingResult.rows[0]) : null,
+    };
+};
+
+/**
+ * Returns list of previous bookings (COMPLETED, CANCELLED, or past dates).
+ */
+export const getPartnerPreviousBookings = async ({ serviceCenterId, page = 1, limit = 20 }) => {
+    const pageNum = Math.max(1, Number(page) || 1);
+    const limitNum = Math.min(100, Math.max(1, Number(limit) || 20));
+    const offset = (pageNum - 1) * limitNum;
+
+    const countResult = await pool.query(
+        `SELECT COUNT(*)::int AS total
+         FROM service_bookings
+         WHERE service_center_id = $1
+           AND (booking_status IN ('COMPLETED', 'CANCELLED')
+                OR (booking_date < CURRENT_DATE AND booking_status NOT IN ('IN_PROGRESS')))`,
+        [serviceCenterId]
+    );
+    const total = countResult.rows[0]?.total || 0;
+
+    const result = await pool.query(
+        `${BOOKING_SELECT_SQL}
+         WHERE sb.service_center_id = $1
+           AND (sb.booking_status IN ('COMPLETED', 'CANCELLED')
+                OR (sb.booking_date < CURRENT_DATE AND sb.booking_status NOT IN ('IN_PROGRESS')))
+         ORDER BY sb.booking_date DESC, sb.slot_end_time DESC, sb.booking_id DESC
+         LIMIT $2 OFFSET $3`,
+        [serviceCenterId, limitNum, offset]
+    );
+
+    return {
+        bookings: result.rows.map(formatBookingRow),
+        pagination: {
+            page: pageNum,
+            limit: limitNum,
+            total,
+            totalPages: Math.ceil(total / limitNum) || 1,
+        },
+    };
+};
+
+/**
+ * Returns list of upcoming bookings (CONFIRMED, IN_PROGRESS, PENDING with future dates).
+ */
+export const getPartnerUpcomingBookings = async ({ serviceCenterId, page = 1, limit = 20 }) => {
+    const pageNum = Math.max(1, Number(page) || 1);
+    const limitNum = Math.min(100, Math.max(1, Number(limit) || 20));
+    const offset = (pageNum - 1) * limitNum;
+
+    const countResult = await pool.query(
+        `SELECT COUNT(*)::int AS total
+         FROM service_bookings
+         WHERE service_center_id = $1
+           AND booking_status IN ('CONFIRMED', 'IN_PROGRESS', 'PENDING')
+           AND (booking_date >= CURRENT_DATE OR booking_status = 'IN_PROGRESS')`,
+        [serviceCenterId]
+    );
+    const total = countResult.rows[0]?.total || 0;
+
+    const result = await pool.query(
+        `${BOOKING_SELECT_SQL}
+         WHERE sb.service_center_id = $1
+           AND sb.booking_status IN ('CONFIRMED', 'IN_PROGRESS', 'PENDING')
+           AND (sb.booking_date >= CURRENT_DATE OR sb.booking_status = 'IN_PROGRESS')
+         ORDER BY (CASE WHEN sb.booking_status = 'IN_PROGRESS' THEN 0 ELSE 1 END),
+                  sb.booking_date ASC, sb.slot_start_time ASC, sb.booking_id ASC
+         LIMIT $2 OFFSET $3`,
+        [serviceCenterId, limitNum, offset]
+    );
+
+    return {
+        bookings: result.rows.map(formatBookingRow),
+        pagination: {
+            page: pageNum,
+            limit: limitNum,
+            total,
+            totalPages: Math.ceil(total / limitNum) || 1,
+        },
+    };
+};
+
+/**
+ * Returns full details of a specific booking.
+ */
+export const getPartnerBookingDetails = async ({ serviceCenterId, bookingId }) => {
+    const result = await pool.query(
+        `${BOOKING_SELECT_SQL}
+         WHERE sb.service_center_id = $1 AND sb.booking_id = $2`,
+        [serviceCenterId, bookingId]
+    );
+
+    if (!result.rowCount) return null;
+
+    const formatted = formatBookingRow(result.rows[0]);
+
+    // Fetch payments history for this booking
+    const paymentsResult = await pool.query(
+        `SELECT payment_id AS "paymentId",
+                amount,
+                currency,
+                status,
+                gateway,
+                payment_method AS "paymentMethod",
+                created_at AS "createdAt"
+         FROM booking_payments
+         WHERE booking_id = $1
+         ORDER BY payment_id ASC`,
+        [bookingId]
+    );
+
+    return {
+        ...formatted,
+        paymentHistory: paymentsResult.rows.map(p => ({
+            ...p,
+            amount: Number(p.amount),
+        })),
+    };
+};
+
+/**
+ * Start service on a booking (marks IN_PROGRESS).
+ */
+export const startBookingService = async ({ serviceCenterId, bookingId }) => {
+    const check = await pool.query(
+        `SELECT booking_id, booking_status FROM service_bookings
+         WHERE service_center_id = $1 AND booking_id = $2`,
+        [serviceCenterId, bookingId]
+    );
+
+    if (!check.rowCount) {
+        const error = new Error("Booking not found for this service centre");
+        error.statusCode = 404;
+        throw error;
+    }
+
+    const currentStatus = check.rows[0].booking_status;
+    if (currentStatus === "COMPLETED") {
+        const error = new Error("Cannot start a service that has already been completed");
+        error.statusCode = 400;
+        throw error;
+    }
+    if (currentStatus === "CANCELLED") {
+        const error = new Error("Cannot start a cancelled booking");
+        error.statusCode = 400;
+        throw error;
+    }
+
+    await pool.query(
+        `UPDATE service_bookings
+         SET booking_status = 'IN_PROGRESS',
+             service_started_at = COALESCE(service_started_at, CURRENT_TIMESTAMP),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE booking_id = $1`,
+        [bookingId]
+    );
+
+    return getPartnerBookingDetails({ serviceCenterId, bookingId });
+};
+
+/**
+ * Finish service on a booking (adds extra amount, recalculates totals, sends push notification).
+ */
+export const finishBookingService = async ({
+    serviceCenterId,
+    bookingId,
+    extraAmount = 0,
+    extraAmountReason = null,
+    paymentMode = null,
+    isCashCollected = false,
+}) => {
+    const bookingCheck = await pool.query(
+        `SELECT sb.*, sc.service_center_name
+         FROM service_bookings sb
+         JOIN service_centers sc ON sc.service_center_id = sb.service_center_id
+         WHERE sb.service_center_id = $1 AND sb.booking_id = $2`,
+        [serviceCenterId, bookingId]
+    );
+
+    if (!bookingCheck.rowCount) {
+        const error = new Error("Booking not found for this service centre");
+        error.statusCode = 404;
+        throw error;
+    }
+
+    const booking = bookingCheck.rows[0];
+    if (booking.booking_status === "COMPLETED") {
+        const error = new Error("This booking has already been marked completed");
+        error.statusCode = 400;
+        throw error;
+    }
+    if (booking.booking_status === "CANCELLED") {
+        const error = new Error("Cannot finish a cancelled booking");
+        error.statusCode = 400;
+        throw error;
+    }
+
+    const numExtra = Math.max(0, Number(extraAmount) || 0);
+    const basePrice = Number(booking.base_price || 0);
+    const deliveryCharge = Number(booking.delivery_charge || 0);
+    const discountAmount = Number(booking.discount_amount || 0);
+    let paidAmount = Number(booking.paid_amount || 0);
+
+    // Final total amount = base + delivery + extra - discount
+    const newTotalAmount = Number((basePrice + deliveryCharge + numExtra - discountAmount).toFixed(2));
+    let newDueAmount = Math.max(0, Number((newTotalAmount - paidAmount).toFixed(2)));
+
+    let finalPaymentStatus = booking.payment_status;
+    let finalPaymentMode = booking.payment_mode;
+
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+
+        // If partner collected remaining due via CASH on the spot
+        const cashSettled = isCashCollected === true || String(paymentMode).toUpperCase() === "CASH";
+        if (cashSettled && newDueAmount > 0) {
+            const cashCollectedAmount = newDueAmount;
+            paidAmount = Number((paidAmount + cashCollectedAmount).toFixed(2));
+            newDueAmount = 0.00;
+            finalPaymentStatus = "CASH_COLLECTED";
+            finalPaymentMode = paidAmount > cashCollectedAmount ? "SPLIT" : "CASH";
+
+            // Record cash payment entry
+            await client.query(
+                `INSERT INTO booking_payments
+                    (booking_id, user_id, gateway, amount, currency, status, payment_method, notes)
+                 VALUES ($1, $2, 'CASH', $3, 'INR', 'PAID', 'CASH', $4)`,
+                [
+                    bookingId,
+                    booking.user_id,
+                    cashCollectedAmount,
+                    JSON.stringify({ note: "Cash collected upon service completion", bookingNumber: booking.booking_number }),
+                ]
+            );
+        } else if (newDueAmount <= 0) {
+            finalPaymentStatus = "PAID";
+        } else {
+            finalPaymentStatus = paidAmount > 0 ? "PARTIALLY_PAID" : "PENDING";
+        }
+
+        await client.query(
+            `UPDATE service_bookings
+             SET booking_status = 'COMPLETED',
+                 extra_amount = $1,
+                 extra_amount_reason = $2,
+                 final_amount = $3,
+                 paid_amount = $4,
+                 due_amount = $5,
+                 payment_status = $6,
+                 payment_mode = $7,
+                 service_completed_at = CURRENT_TIMESTAMP,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE booking_id = $8`,
+            [
+                numExtra,
+                extraAmountReason ? String(extraAmountReason).trim() : null,
+                newTotalAmount,
+                paidAmount,
+                newDueAmount,
+                finalPaymentStatus,
+                finalPaymentMode,
+                bookingId,
+            ]
+        );
+
+        await client.query("COMMIT");
+    } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+    } finally {
+        client.release();
+    }
+
+    // Dispatch FCM Push Notification to the Customer
+    let notificationResult = null;
+    try {
+        const title = newDueAmount > 0
+            ? `Service Completed - Payment Due: ₹${newDueAmount.toFixed(2)}`
+            : "Service Completed";
+
+        const reasonNote = extraAmountReason ? ` (${extraAmountReason})` : "";
+        const body = newDueAmount > 0
+            ? `Your vehicle service (${booking.booking_number}) is completed. Extra amount ₹${numExtra.toFixed(2)}${reasonNote} was added. Total remaining due: ₹${newDueAmount.toFixed(2)}. Please complete the payment.`
+            : `Your vehicle service (${booking.booking_number}) has been completed by ${booking.service_center_name}. Thank you!`;
+
+        notificationResult = await sendFcmNotificationToUser({
+            userId: booking.user_id,
+            title,
+            body,
+            data: {
+                type: "SERVICE_COMPLETED",
+                bookingId: String(bookingId),
+                bookingNumber: booking.booking_number,
+                extraAmount: numExtra.toFixed(2),
+                totalAmount: newTotalAmount.toFixed(2),
+                paidAmount: paidAmount.toFixed(2),
+                dueAmount: newDueAmount.toFixed(2),
+                paymentStatus: finalPaymentStatus,
+            },
+        });
+    } catch (notifErr) {
+        console.error("FCM dispatch error:", notifErr);
+    }
+
+    const updatedBooking = await getPartnerBookingDetails({ serviceCenterId, bookingId });
+    return {
+        booking: updatedBooking,
+        notification: notificationResult,
+    };
+};
+
+/**
+ * Record a payment on a booking (CASH collected or ONLINE payment).
+ * If ONLINE, credits the service partner's wallet immediately!
+ */
+export const recordBookingPayment = async ({
+    serviceCenterId,
+    bookingId,
+    amount,
+    paymentMode = "CASH",
+    transactionReference = null,
+}) => {
+    const bookingCheck = await pool.query(
+        `SELECT sb.*, sc.service_center_name
+         FROM service_bookings sb
+         JOIN service_centers sc ON sc.service_center_id = sb.service_center_id
+         WHERE sb.service_center_id = $1 AND sb.booking_id = $2`,
+        [serviceCenterId, bookingId]
+    );
+
+    if (!bookingCheck.rowCount) {
+        const error = new Error("Booking not found for this service centre");
+        error.statusCode = 404;
+        throw error;
+    }
+
+    const booking = bookingCheck.rows[0];
+    const payAmount = Number(amount);
+    if (!payAmount || payAmount <= 0) {
+        const error = new Error("Payment amount must be greater than zero");
+        error.statusCode = 400;
+        throw error;
+    }
+
+    const currentDue = Number(booking.due_amount || 0);
+    if (payAmount > currentDue) {
+        const error = new Error(`Payment amount (₹${payAmount}) cannot exceed the due amount (₹${currentDue})`);
+        error.statusCode = 400;
+        throw error;
+    }
+
+    const mode = String(paymentMode).toUpperCase() === "ONLINE" ? "ONLINE" : "CASH";
+    const newPaidAmount = Number((Number(booking.paid_amount || 0) + payAmount).toFixed(2));
+    const newDueAmount = Math.max(0, Number((currentDue - payAmount).toFixed(2)));
+
+    let paymentStatus = booking.payment_status;
+    if (newDueAmount === 0) {
+        paymentStatus = mode === "CASH" ? "CASH_COLLECTED" : "PAID";
+    } else {
+        paymentStatus = "PARTIALLY_PAID";
+    }
+
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+
+        // Record in booking_payments
+        await client.query(
+            `INSERT INTO booking_payments
+                (booking_id, user_id, gateway, amount, currency, status, payment_method, notes)
+             VALUES ($1, $2, $3, $4, 'INR', 'PAID', $5, $6)`,
+            [
+                bookingId,
+                booking.user_id,
+                mode === "ONLINE" ? "ONLINE_GATEWAY" : "CASH",
+                payAmount,
+                mode,
+                JSON.stringify({ transactionReference, bookingNumber: booking.booking_number }),
+            ]
+        );
+
+        // Update service_bookings
+        await client.query(
+            `UPDATE service_bookings
+             SET paid_amount = $1,
+                 due_amount = $2,
+                 payment_status = $3,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE booking_id = $4`,
+            [newPaidAmount, newDueAmount, paymentStatus, bookingId]
+        );
+
+        // If ONLINE payment, credit service partner's wallet
+        if (mode === "ONLINE") {
+            const tag = Number(booking.extra_amount || 0) > 0 ? "EXTRA_CHARGE_EARNING" : "SERVICE_EARNING";
+            await creditPartnerWallet({
+                serviceCenterId,
+                bookingId,
+                amount: payAmount,
+                tag,
+                description: `Payment received for booking ${booking.booking_number}`,
+                client,
+            });
+        }
+
+        await client.query("COMMIT");
+    } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+    } finally {
+        client.release();
+    }
+
+    return getPartnerBookingDetails({ serviceCenterId, bookingId });
+};
