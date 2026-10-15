@@ -94,29 +94,50 @@ GET /service-partners/services
 PUT /service-partners/services
 ```
 
-`PUT /service-partners/services` saves offered services along with delivery types (`subServiceIds`), supported vehicle types (`vehicleTypes`: `BIKE`, `CAR`), and tyre types for puncture (`tyreTypes`: `TUBELESS`, `TUBE`). Existing services are preserved without deletion.
+`PUT /service-partners/services` saves offered services along with delivery types (`subServices` or `subServiceIds`), travel distance radius for service delivery, supported vehicle types (`vehicleTypes`: `BIKE`, `CAR`), and tyre types for puncture (`tyreTypes`: `TUBELESS`, `TUBE`). Existing services are preserved without deletion.
 
-Single service configuration (e.g. from the Service Offer screen):
+### Delivery Modes & Travel Distances:
+- **`HOME_SERVICE`**: Configure the maximum distance (in km) the service technician can travel from the service centre (e.g. `10` km).
+- **`PICK_N_DROP`**: Configure the maximum distance (in km) the service centre can travel to pick up & drop off vehicles (e.g. `15` km). Distances for Home Service and Pick & Drop can be the same or different.
+- **`WALK_IN`**: Distance is **not applicable** (always `null`) since the customer brings the vehicle to the service centre.
+
+#### Option 1: Using `subServices` array of objects (Recommended):
 ```json
 {
-  "serviceCenterId": 10,
-  "serviceId": 6,
-  "subServiceIds": [14, 16, 18],
-  "vehicleTypes": ["BIKE", "CAR"],
-  "tyreTypes": ["TUBELESS", "TUBE"]
+  "serviceId": 2,
+  "subServices": [
+    { "subServiceId": 4 },
+    { "subServiceId": 5, "distanceKm": 15 },
+    { "subServiceId": 6, "distanceKm": 10 }
+  ],
+  "vehicleTypes": ["BIKE"]
+}
+```
+*(Also supports `subServiceCode`: `"WALK_IN"`, `"PICK_N_DROP"`, `"HOME_SERVICE"`)*
+
+#### Option 2: Using `subServiceIds` + explicit distance fields:
+```json
+{
+  "serviceId": 2,
+  "subServiceIds": [4, 5, 6],
+  "homeServiceDistanceKm": 10,
+  "pickNDropDistanceKm": 15,
+  "vehicleTypes": ["BIKE"]
 }
 ```
 
-Or batch service configuration:
+#### Batch service configuration:
 ```json
 {
-  "serviceCenterId": 10,
   "services": [
     {
-      "serviceId": 6,
-      "subServiceIds": [14, 16, 18],
-      "vehicleTypes": ["BIKE", "CAR"],
-      "tyreTypes": ["TUBELESS", "TUBE"]
+      "serviceId": 2,
+      "subServices": [
+        { "subServiceId": 4 },
+        { "subServiceId": 5, "distanceKm": 15 },
+        { "subServiceId": 6, "distanceKm": 10 }
+      ],
+      "vehicleTypes": ["BIKE"]
     }
   ]
 }

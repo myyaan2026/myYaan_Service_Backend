@@ -56,7 +56,9 @@ export const getPricingCatalog = async ({ userId, serviceCenterId = null, servic
         `SELECT sub.sub_service_id::INTEGER AS "subServiceId",
                 sub.sub_service_code AS "subServiceCode",
                 sub.sub_service_name AS "subServiceName",
-                sub.sub_service_description AS "subServiceDescription"
+                sub.sub_service_description AS "subServiceDescription",
+                sub.sub_service_code IN ('HOME_SERVICE', 'PICK_N_DROP') AS "requiresDistance",
+                selected.distance_km AS "distanceKm"
          FROM service_center_sub_services selected
          JOIN service_sub_types sub ON sub.sub_service_id=selected.sub_service_id
          WHERE selected.service_center_id=$1 AND selected.service_id=$2 AND sub.is_globally_enabled=TRUE

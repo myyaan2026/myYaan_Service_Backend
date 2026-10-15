@@ -19,6 +19,7 @@ const BOOKING_SELECT_SQL = `
            COALESCE(bm.image_url, cm.image_url) AS model_image_url,
            st.service_id, st.service_name, st.service_code,
            sst.sub_service_id, sst.sub_service_code, sst.sub_service_name,
+           scs.distance_km AS sub_service_distance_km,
            so.service_option_id, so.service_option_name
     FROM service_bookings sb
     JOIN users u ON u.user_id = sb.user_id
@@ -30,6 +31,8 @@ const BOOKING_SELECT_SQL = `
     LEFT JOIN car_models cm ON cm.car_model_id = uvd.car_model_id
     LEFT JOIN service_types st ON st.service_id = sb.service_id
     LEFT JOIN service_sub_types sst ON sst.sub_service_id = sb.sub_service_id
+    LEFT JOIN service_center_sub_services scs ON scs.service_center_id = sb.service_center_id
+         AND scs.service_id = sb.service_id AND scs.sub_service_id = sb.sub_service_id
     LEFT JOIN service_options so ON so.service_option_id = sb.service_option_id
 `;
 
@@ -65,6 +68,8 @@ export const formatBookingRow = (row) => ({
             subServiceId: Number(row.sub_service_id),
             subServiceCode: row.sub_service_code,
             subServiceName: row.sub_service_name,
+            requiresDistance: ["HOME_SERVICE", "PICK_N_DROP"].includes(row.sub_service_code),
+            distanceKm: row.sub_service_distance_km ? Number(row.sub_service_distance_km) : null,
         } : null,
         serviceOption: row.service_option_id ? {
             serviceOptionId: Number(row.service_option_id),

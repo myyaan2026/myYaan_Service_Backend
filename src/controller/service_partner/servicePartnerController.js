@@ -199,6 +199,70 @@ export const deleteMyService = async (req, res, next) => {
     } catch (error) { return next(error); }
 };
 
+const parseDistanceValue = (val) => {
+    if (val === undefined || val === null || val === "") return null;
+    const num = Number(val);
+    if (!Number.isFinite(num)) return null;
+    return num;
+};
+
+const parseSubServicesInput = (serviceInput, rootBody = {}) => {
+    if (Array.isArray(serviceInput?.subServices) && serviceInput.subServices.length) {
+        return serviceInput.subServices.map((item) => {
+            if (typeof item === "number" || (typeof item === "string" && !isNaN(Number(item)))) {
+                return {
+                    subServiceId: positiveId(item),
+                    subServiceCode: null,
+                    distanceKm: null,
+                };
+            }
+            const code = item?.subServiceCode ? String(item.subServiceCode).toUpperCase().trim() : null;
+            const distance = parseDistanceValue(
+                item?.distanceKm ?? item?.distance ?? item?.radius ?? item?.serviceRadiusKm
+            );
+            return {
+                subServiceId: positiveId(item?.subServiceId ?? item?.id),
+                subServiceCode: code,
+                distanceKm: distance,
+            };
+        }).filter((s) => s.subServiceId || s.subServiceCode);
+    }
+
+    const rawIds = Array.isArray(serviceInput?.subServiceIds) ? serviceInput.subServiceIds.map(positiveId).filter(Boolean) : [];
+    const homeDistance = parseDistanceValue(
+        serviceInput?.homeServiceDistanceKm ??
+        serviceInput?.homeServiceDistance ??
+        serviceInput?.homeDistance ??
+        serviceInput?.homeServiceRadiusKm ??
+        serviceInput?.distances?.HOME_SERVICE ??
+        rootBody?.homeServiceDistanceKm ??
+        rootBody?.homeServiceDistance ??
+        rootBody?.homeDistance ??
+        rootBody?.homeServiceRadiusKm ??
+        rootBody?.distances?.HOME_SERVICE
+    );
+    const pickNDropDistance = parseDistanceValue(
+        serviceInput?.pickNDropDistanceKm ??
+        serviceInput?.pickNDropDistance ??
+        serviceInput?.pickDropDistance ??
+        serviceInput?.pickNDropRadiusKm ??
+        serviceInput?.distances?.PICK_N_DROP ??
+        rootBody?.pickNDropDistanceKm ??
+        rootBody?.pickNDropDistance ??
+        rootBody?.pickDropDistance ??
+        rootBody?.pickNDropRadiusKm ??
+        rootBody?.distances?.PICK_N_DROP
+    );
+
+    return rawIds.map((id) => ({
+        subServiceId: id,
+        subServiceCode: null,
+        distanceKm: null,
+        homeDistance,
+        pickNDropDistance,
+    }));
+};
+
 export const updateMyServices = async (req, res, next) => {
     let serviceCenterId = positiveId(req.body.serviceCenterId);
     if (!serviceCenterId) {
@@ -209,25 +273,35 @@ export const updateMyServices = async (req, res, next) => {
 
     let services = [];
     if (Array.isArray(req.body.services)) {
-        services = req.body.services.map((service) => ({
-            serviceId: positiveId(service?.serviceId),
-            subServiceIds: [...new Set(Array.isArray(service?.subServiceIds) ? service.subServiceIds.map(positiveId) : [])],
-            vehicleTypes: normalizeVehicleTypes(service?.vehicleTypes ?? service?.supportedVehicles),
-            tyreTypes: normalizeTyreTypes(service?.tyreTypes ?? service?.tyreType),
-            vehicleModels: configuredVehicles(service?.vehicleModels),
-        }));
+        services = req.body.services.map((service) => {
+            const parsedSubServices = parseSubServicesInput(service, req.body);
+            return {
+                serviceId: positiveId(service?.serviceId),
+                subServices: parsedSubServices,
+                subServiceIds: [...new Set(parsedSubServices.map((s) => s.subServiceId).filter(Boolean))],
+                homeServiceDistanceKm: parseDistanceValue(service?.homeServiceDistanceKm ?? service?.homeServiceDistance ?? req.body?.homeServiceDistanceKm),
+                pickNDropDistanceKm: parseDistanceValue(service?.pickNDropDistanceKm ?? service?.pickNDropDistance ?? req.body?.pickNDropDistanceKm),
+                vehicleTypes: normalizeVehicleTypes(service?.vehicleTypes ?? service?.supportedVehicles),
+                tyreTypes: normalizeTyreTypes(service?.tyreTypes ?? service?.tyreType),
+                vehicleModels: configuredVehicles(service?.vehicleModels),
+            };
+        });
     } else if (req.body.serviceId !== undefined) {
+        const parsedSubServices = parseSubServicesInput(req.body, req.body);
         services = [{
             serviceId: positiveId(req.body.serviceId),
-            subServiceIds: [...new Set(Array.isArray(req.body.subServiceIds) ? req.body.subServiceIds.map(positiveId) : [])],
+            subServices: parsedSubServices,
+            subServiceIds: [...new Set(parsedSubServices.map((s) => s.subServiceId).filter(Boolean))],
+            homeServiceDistanceKm: parseDistanceValue(req.body.homeServiceDistanceKm ?? req.body.homeServiceDistance),
+            pickNDropDistanceKm: parseDistanceValue(req.body.pickNDropDistanceKm ?? req.body.pickNDropDistance),
             vehicleTypes: normalizeVehicleTypes(req.body.vehicleTypes ?? req.body.supportedVehicles),
             tyreTypes: normalizeTyreTypes(req.body.tyreTypes ?? req.body.tyreType),
             vehicleModels: configuredVehicles(req.body.vehicleModels),
         }];
     }
 
-    if (!services.length || services.some((service) => !service.serviceId || !service.subServiceIds.length || service.subServiceIds.some((id) => !id))) {
-        return sendResponse(res, 400, "Provide at least one service with its selected subServiceIds");
+    if (!services.length || services.some((service) => !service.serviceId || (!service.subServices.length && !service.subServiceIds.length))) {
+        return sendResponse(res, 400, "Provide at least one service with its selected subServiceIds or subServices");
     }
     if (new Set(services.map((service) => service.serviceId)).size !== services.length) {
         return sendResponse(res, 400, "Each serviceId must be included only once");
@@ -244,6 +318,7 @@ export const updateMyServices = async (req, res, next) => {
         if (result.status === "partner_not_found") return sendResponse(res, 404, "Verified service partner not found");
         if (result.status === "invalid_services") return sendResponse(res, 400, "One or more selected services are invalid or disabled");
         if (result.status === "invalid_sub_services") return sendResponse(res, 400, "One or more selected sub-services are invalid or disabled for its service");
+        if (result.status === "invalid_distance") return sendResponse(res, 400, result.message || "Distance must be greater than 0 km");
         if (result.status === "invalid_vehicle_models") return sendResponse(res, 400, "One or more vehicle models are invalid or do not match the selected service");
         return sendResponse(res, 200, "Services saved successfully", { serviceCenterId: result.serviceCenterId });
     } catch (error) { return next(error); }
