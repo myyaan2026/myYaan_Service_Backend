@@ -31,7 +31,12 @@ export const getPartnerAddedServices = async ({ userId, serviceCenterId = null, 
 
     return addedServices.map((service) => {
         const selectedSubServices = (service.subServices || []).filter((sub) => sub.isSelected);
-        const serviceTypeSummary = selectedSubServices.map((s) => s.subServiceName).join(", ");
+        const serviceTypeSummary = selectedSubServices.map((s) => {
+            if (s.distanceKm) {
+                return `${s.subServiceName} (${Number(s.distanceKm)} km)`;
+            }
+            return s.subServiceName;
+        }).join(", ");
         const vehicleTypeSummary = (service.selectedVehicleTypes || [])
             .map((v) => (v === "BIKE" ? "Bike" : v === "CAR" ? "Car" : v))
             .join(", ");
@@ -51,10 +56,16 @@ export const getPartnerAddedServices = async ({ userId, serviceCenterId = null, 
             serviceTypeSummary,
             vehicleTypeSummary,
             tyreTypeSummary,
+            homeServiceDistanceKm: service.homeServiceDistanceKm !== null && service.homeServiceDistanceKm !== undefined
+                ? Number(service.homeServiceDistanceKm) : null,
+            pickNDropDistanceKm: service.pickNDropDistanceKm !== null && service.pickNDropDistanceKm !== undefined
+                ? Number(service.pickNDropDistanceKm) : null,
             subServices: selectedSubServices.map((sub) => ({
                 subServiceId: sub.subServiceId,
                 subServiceCode: sub.subServiceCode,
                 subServiceName: sub.subServiceName,
+                requiresDistance: sub.requiresDistance,
+                distanceKm: sub.distanceKm !== null && sub.distanceKm !== undefined ? Number(sub.distanceKm) : null,
             })),
             vehicleTypes: service.selectedVehicleTypes || [],
             tyreTypes: service.selectedTyreTypes || [],

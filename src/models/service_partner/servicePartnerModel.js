@@ -206,6 +206,15 @@ export const getServicesForPartner = async (userId, requestedServiceCenterId = n
                         'subServiceName', sub.sub_service_name,
                         'subServiceDescription', sub.sub_service_description,
                         'isEnabled', sub.is_enabled,
+                        'requiresDistance', sub.sub_service_code IN ('HOME_SERVICE', 'PICK_N_DROP'),
+                        'distanceKm', (
+                            SELECT selected.distance_km
+                            FROM service_center_sub_services selected
+                            JOIN partner_center center ON center.service_center_id=selected.service_center_id
+                            WHERE selected.service_id=service_types.service_id
+                              AND selected.sub_service_id=sub.sub_service_id
+                            LIMIT 1
+                        ),
                         'isSelected', EXISTS (
                             SELECT 1 FROM service_center_sub_services selected
                             JOIN partner_center center ON center.service_center_id=selected.service_center_id
@@ -222,6 +231,24 @@ export const getServicesForPartner = async (userId, requestedServiceCenterId = n
                             AND selected.sub_service_id=sub.sub_service_id
                       ))
                 ), '[]'::json) AS "subServices"
+                ,(
+                    SELECT selected.distance_km
+                    FROM service_center_sub_services selected
+                    JOIN partner_center center ON center.service_center_id=selected.service_center_id
+                    JOIN service_sub_types sub ON sub.sub_service_id=selected.sub_service_id
+                    WHERE selected.service_id=service_types.service_id
+                      AND sub.sub_service_code='HOME_SERVICE'
+                    LIMIT 1
+                ) AS "homeServiceDistanceKm"
+                ,(
+                    SELECT selected.distance_km
+                    FROM service_center_sub_services selected
+                    JOIN partner_center center ON center.service_center_id=selected.service_center_id
+                    JOIN service_sub_types sub ON sub.sub_service_id=selected.sub_service_id
+                    WHERE selected.service_id=service_types.service_id
+                      AND sub.sub_service_code='PICK_N_DROP'
+                    LIMIT 1
+                ) AS "pickNDropDistanceKm"
                 ,COALESCE((
                     SELECT json_agg(json_build_object(
                         'serviceOptionId', option.service_option_id,
@@ -468,16 +495,66 @@ export const saveMyServiceConfigurations = async ({ userId, serviceCenterId, ser
         const validServicesMap = new Map(validServicesResult.rows.map((row) => [Number(row.service_id), row]));
 
         for (const service of services) {
-            const subServices = await client.query(
-                `SELECT sub_service_id FROM service_sub_types
-                 WHERE service_id=$1 AND sub_service_id=ANY($2::int[]) AND is_globally_enabled=TRUE
+            const dbSubServicesResult = await client.query(
+                `SELECT sub_service_id, sub_service_code, sub_service_name, is_enabled, is_globally_enabled
+                 FROM service_sub_types
+                 WHERE service_id=$1 AND is_globally_enabled=TRUE
                    AND (is_enabled=TRUE OR EXISTS (
                        SELECT 1 FROM service_center_sub_services
-                       WHERE service_center_id=$3 AND service_id=$1 AND sub_service_id=service_sub_types.sub_service_id
+                       WHERE service_center_id=$2 AND service_id=$1 AND sub_service_id=service_sub_types.sub_service_id
                    ))`,
-                [service.serviceId, service.subServiceIds, resolvedCenterId]
+                [service.serviceId, resolvedCenterId]
             );
-            if (subServices.rowCount !== service.subServiceIds.length) return { status: "invalid_sub_services" };
+            const dbSubServices = dbSubServicesResult.rows;
+            const dbMapById = new Map(dbSubServices.map((row) => [Number(row.sub_service_id), row]));
+            const dbMapByCode = new Map(dbSubServices.map((row) => [String(row.sub_service_code).toUpperCase(), row]));
+
+            const inputItems = Array.isArray(service.subServices) && service.subServices.length
+                ? service.subServices
+                : (Array.isArray(service.subServiceIds) ? service.subServiceIds.map((id) => ({ subServiceId: id })) : []);
+
+            const resolvedList = [];
+            for (const item of inputItems) {
+                let matched = null;
+                if (item.subServiceId) {
+                    matched = dbMapById.get(Number(item.subServiceId));
+                } else if (item.subServiceCode) {
+                    matched = dbMapByCode.get(String(item.subServiceCode).toUpperCase().trim());
+                }
+
+                if (!matched) {
+                    return { status: "invalid_sub_services" };
+                }
+
+                const code = matched.sub_service_code;
+                let distance = null;
+                if (code === "WALK_IN") {
+                    distance = null;
+                } else if (code === "HOME_SERVICE") {
+                    distance = item.distanceKm ?? item.homeDistance ?? service.homeServiceDistanceKm ?? null;
+                    if (distance !== null && (!Number.isFinite(distance) || distance <= 0)) {
+                        return { status: "invalid_distance", message: "Distance for Home Service must be greater than 0 km" };
+                    }
+                } else if (code === "PICK_N_DROP") {
+                    distance = item.distanceKm ?? item.pickNDropDistance ?? service.pickNDropDistanceKm ?? null;
+                    if (distance !== null && (!Number.isFinite(distance) || distance <= 0)) {
+                        return { status: "invalid_distance", message: "Distance for Pick & Drop must be greater than 0 km" };
+                    }
+                }
+
+                resolvedList.push({
+                    subServiceId: Number(matched.sub_service_id),
+                    subServiceCode: code,
+                    distanceKm: distance,
+                });
+            }
+
+            if (!resolvedList.length) {
+                return { status: "invalid_sub_services" };
+            }
+
+            service.resolvedSubServices = resolvedList;
+            service.subServiceIds = [...new Set(resolvedList.map((s) => s.subServiceId))];
         }
 
         if (replaceAll) {
@@ -501,12 +578,14 @@ export const saveMyServiceConfigurations = async ({ userId, serviceCenterId, ser
                 "DELETE FROM service_center_sub_services WHERE service_center_id=$1 AND service_id=$2",
                 [resolvedCenterId, service.serviceId]
             );
-            if (service.subServiceIds.length) {
-                await client.query(
-                    `INSERT INTO service_center_sub_services (service_center_id, service_id, sub_service_id)
-                     SELECT $1, $2, unnest($3::int[])`,
-                    [resolvedCenterId, service.serviceId, service.subServiceIds]
-                );
+            if (service.resolvedSubServices && service.resolvedSubServices.length) {
+                for (const sub of service.resolvedSubServices) {
+                    await client.query(
+                        `INSERT INTO service_center_sub_services (service_center_id, service_id, sub_service_id, distance_km, updated_at)
+                         VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)`,
+                        [resolvedCenterId, service.serviceId, sub.subServiceId, sub.distanceKm]
+                    );
+                }
             }
 
             let vehicleCategories = [];
