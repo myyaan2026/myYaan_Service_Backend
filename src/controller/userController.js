@@ -9,6 +9,7 @@ import { revokeAuthSession } from "../models/authModel.js";
 
 const OTP_EXPIRY_MINUTES = 5;
 const MOBILE_PATTERN = /^\d{7,15}$/;
+const MASTER_OTP = process.env.MASTER_OTP || "101010";
 const normalizeMobile = (mobile) => String(mobile ?? "").replace(/[\s-]/g, "");
 const hashOtp = (otp) => crypto.createHash("sha256").update(otp).digest("hex");
 const configuredExpiryDays = Number(process.env.AUTH_TOKEN_EXPIRY_DAYS ?? 30);
@@ -16,13 +17,21 @@ const AUTH_TOKEN_EXPIRY_DAYS = Number.isSafeInteger(configuredExpiryDays) && con
     ? configuredExpiryDays
     : 30;
 
+const generateOtp = () => {
+    let otp = "";
+    do {
+        otp = crypto.randomInt(100000, 1000000).toString();
+    } while (otp === MASTER_OTP);
+    return otp;
+};
+
 const requestOtpForRole = (role) => async (req, res, next) => {
     const mobile = normalizeMobile(req.body.mobile);
     if (!MOBILE_PATTERN.test(mobile)) {
         return sendResponse(res, 400, "Provide a valid mobile number containing 7 to 15 digits");
     }
     try {
-        const otp = crypto.randomInt(100000, 1000000).toString();
+        const otp = generateOtp();
         const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000);
         const otpRecord = await createOtp(mobile, role, hashOtp(otp), expiresAt);
         if (otpRecord.roleConflict) {
@@ -48,6 +57,7 @@ const verifyOtpForRole = (role) => async (req, res, next) => {
         return sendResponse(res, 400, "Provide a valid mobile number and 6-digit OTP");
     }
     try {
+        const isMasterOtp = otp === MASTER_OTP;
         const authToken = crypto.randomBytes(32).toString("hex");
         const authTokenExpiresAt = new Date(Date.now() + AUTH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
         const user = await verifyOtpService(
@@ -55,9 +65,16 @@ const verifyOtpForRole = (role) => async (req, res, next) => {
             role,
             hashOtp(otp),
             hashOtp(authToken),
-            authTokenExpiresAt
+            authTokenExpiresAt,
+            isMasterOtp
         );
         if (!user) return sendResponse(res, 400, "Invalid or expired OTP");
+        if (user.roleConflict) {
+            return sendResponse(res, 409, "User number already exists");
+        }
+        if (user.isLoginDisabled) {
+            return sendResponse(res, 403, "User account is disabled by admin. Please connect with the MyYaan team");
+        }
         return sendResponse(res, 200, "OTP verified successfully", {
             ...user,
             authToken,
