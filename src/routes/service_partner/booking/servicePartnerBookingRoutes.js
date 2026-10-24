@@ -8,6 +8,7 @@ import {
     startService,
     finishService,
     recordPayment,
+    checkBookingQrPaymentStatus,
 } from "../../../controller/service_partner/booking/servicePartnerBookingController.js";
 
 const router = express.Router();
@@ -28,5 +29,6 @@ router.get("/service-partners/bookings/:bookingId", ...partnerOnly, getBookingDe
 router.post("/service-partners/bookings/:bookingId/start", ...partnerOnly, startService);
 router.post("/service-partners/bookings/:bookingId/finish", ...partnerOnly, finishService);
 router.post("/service-partners/bookings/:bookingId/payment", ...partnerOnly, recordPayment);
+router.get("/service-partners/bookings/:bookingId/qr-payment-status", ...partnerOnly, checkBookingQrPaymentStatus);
 
 export default router;

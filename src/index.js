@@ -17,6 +17,7 @@ import servicePartnerTimingSlotsRoutes from "./routes/service_partner/timing_slo
 import servicePartnerBookingRoutes from "./routes/service_partner/booking/servicePartnerBookingRoutes.js";
 import servicePartnerBankDetailsRoutes from "./routes/service_partner/bank_details/servicePartnerBankDetailsRoutes.js";
 import servicePartnerWalletRoutes from "./routes/service_partner/wallet/servicePartnerWalletRoutes.js";
+import paymentRoutes from "./routes/payment/paymentRoutes.js";
 import { startMidnightSettlementCron } from "./cron/midnightSettlementCron.js";
 import errorHandling from "./middlewares/errorHandler.js";
 
@@ -43,6 +44,7 @@ app.use("/api", servicePartnerTimingSlotsRoutes);
 app.use("/api", servicePartnerBookingRoutes);
 app.use("/api", servicePartnerBankDetailsRoutes);
 app.use("/api", servicePartnerWalletRoutes);
+app.use("/api", paymentRoutes);
 app.use("/api", deviceRoutes);
 app.use("/api", systemRoutes);
 app.use("/api", servicePartnerRoutes);

@@ -89,9 +89,13 @@ export const getPartnerWalletDetails = async ({ serviceCenterId }) => {
         [serviceCenterId]
     );
 
+    const balanceNum = Number(wallet.balance);
+
     return {
         walletId: Number(wallet.walletId),
-        balance: Number(wallet.balance),
+        balance: balanceNum,
+        balanceStatus: balanceNum >= 0 ? "PAYOUT_ELIGIBLE" : "NEGATIVE_COMMISSION_DUE",
+        negativeDueAmount: balanceNum < 0 ? Math.abs(balanceNum) : 0,
         totalEarned: Number(wallet.totalEarned),
         totalSettled: Number(wallet.totalSettled),
         bankDetails: bankInfo,
@@ -99,7 +103,7 @@ export const getPartnerWalletDetails = async ({ serviceCenterId }) => {
             ...lastSettlementResult.rows[0],
             amount: Number(lastSettlementResult.rows[0].amount),
         } : null,
-        nextSettlementSchedule: "Every day at 12:00 AM (Midnight)",
+        nextSettlementSchedule: "Every day at 12:00 AM (Midnight) for positive balance",
     };
 };
 
@@ -268,6 +272,7 @@ export const debitPartnerWallet = async ({
     amount,
     tag = "PLATFORM_COMMISSION",
     description,
+    allowNegative = true,
     client = null,
 }) => {
     const isExternalClient = Boolean(client);
@@ -291,7 +296,7 @@ export const debitPartnerWallet = async ({
         const wallet = walletLock.rows[0];
         const numAmount = Number(amount);
         const openingBalance = Number(wallet.balance);
-        if (openingBalance < numAmount) {
+        if (!allowNegative && openingBalance < numAmount) {
             throw new Error(`Insufficient wallet balance (₹${openingBalance}) for debit (₹${numAmount})`);
         }
 
