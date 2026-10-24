@@ -6,6 +6,7 @@ import {
     startBookingService,
     finishBookingService,
     recordBookingPayment,
+    getBookingQrPaymentStatus,
 } from "../../../models/service_partner/booking/servicePartnerBookingModel.js";
 import { getMyServiceCenter } from "../../../models/service_partner/servicePartnerModel.js";
 import { sendResponse } from "../../../utils/response.js";
@@ -222,3 +223,30 @@ export const recordPayment = async (req, res, next) => {
         return next(error);
     }
 };
+
+/**
+ * GET /api/service-partners/bookings/:bookingId/qr-payment-status
+ * Partner app checks if the QR payment has been completed by customer.
+ */
+export const checkBookingQrPaymentStatus = async (req, res, next) => {
+    const bookingId = positiveId(req.params.bookingId);
+    if (!bookingId) {
+        return sendResponse(res, 400, "bookingId must be a positive integer");
+    }
+
+    try {
+        const serviceCenterId = await resolveServiceCenterId(req);
+        if (!serviceCenterId) {
+            return sendResponse(res, 404, "Active service centre not found. Please complete address first.");
+        }
+
+        const data = await getBookingQrPaymentStatus({ serviceCenterId, bookingId });
+        return sendResponse(res, 200, "Payment status checked successfully", data);
+    } catch (error) {
+        if (error.statusCode) {
+            return sendResponse(res, error.statusCode, error.message);
+        }
+        return next(error);
+    }
+};
+

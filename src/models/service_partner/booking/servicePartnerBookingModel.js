@@ -1,6 +1,7 @@
 import pool from "../../../config/db.js";
 import { sendFcmNotificationToUser } from "../../../utils/fcmNotification.js";
-import { creditPartnerWallet } from "../wallet/servicePartnerWalletModel.js";
+import { creditPartnerWallet, debitPartnerWallet } from "../wallet/servicePartnerWalletModel.js";
+import { createDynamicUpiQrCode } from "../../../utils/razorpay.js";
 
 const BOOKING_SELECT_SQL = `
     SELECT sb.booking_id, sb.booking_number, sb.booking_date, sb.booking_time_slot,
@@ -287,7 +288,106 @@ export const startBookingService = async ({ serviceCenterId, bookingId }) => {
 };
 
 /**
- * Finish service on a booking (adds extra amount, recalculates totals, sends push notification).
+ * Synchronizes booking financial settlement with the partner's wallet.
+ * Partner Net Entitlement = (basePrice + deliveryCharge + extraAmount) - platformCommission.
+ * If user paid cash to partner, partner has cash in hand:
+ *   - Target wallet adjustment = Partner Net Entitlement - Cash Collected by partner.
+ *   - If Target is positive => credit partner wallet.
+ *   - If Target is negative => debit platform commission from partner wallet (can go negative).
+ */
+export const syncBookingWalletSettlement = async ({
+    client,
+    serviceCenterId,
+    bookingId,
+}) => {
+    const bRes = await client.query(
+        `SELECT booking_id, booking_number, service_center_id, base_price,
+                delivery_charge, extra_amount, discount_amount, commission_amount,
+                final_amount, paid_amount, due_amount, payment_status, payment_mode,
+                booking_status
+         FROM service_bookings
+         WHERE booking_id = $1`,
+        [bookingId]
+    );
+    if (!bRes.rowCount) return null;
+    const b = bRes.rows[0];
+
+    const basePrice = Number(b.base_price || 0);
+    const deliveryCharge = Number(b.delivery_charge || 0);
+    const extraAmount = Number(b.extra_amount || 0);
+    const commissionAmount = Number(b.commission_amount || 0);
+    const discountAmount = Number(b.discount_amount || 0);
+
+    const grossAmount = Number((basePrice + deliveryCharge + extraAmount).toFixed(2));
+    const partnerTotalShare = Math.max(0, Number((grossAmount - commissionAmount).toFixed(2)));
+
+    // Total cash collected directly by partner
+    const cashRes = await client.query(
+        `SELECT COALESCE(SUM(amount), 0)::numeric AS total_cash
+         FROM booking_payments
+         WHERE booking_id = $1 AND gateway = 'CASH' AND status = 'PAID'`,
+        [bookingId]
+    );
+    const cashCollected = Number(cashRes.rows[0].total_cash || 0);
+
+    // Total already credited / debited to partner's wallet for this booking
+    const walletRes = await client.query(
+        `SELECT
+            COALESCE(SUM(CASE WHEN transaction_type = 'CREDIT' THEN amount ELSE 0 END), 0)::numeric AS total_credited,
+            COALESCE(SUM(CASE WHEN transaction_type = 'DEBIT' AND tag = 'PLATFORM_COMMISSION' THEN amount ELSE 0 END), 0)::numeric AS total_commission_debited
+         FROM partner_wallet_transactions
+         WHERE booking_id = $1`,
+        [bookingId]
+    );
+    const prevCredited = Number(walletRes.rows[0].total_credited || 0);
+    const prevCommissionDebited = Number(walletRes.rows[0].total_commission_debited || 0);
+    const prevNetWallet = Number((prevCredited - prevCommissionDebited).toFixed(2));
+
+    const targetNetWallet = Number((partnerTotalShare - cashCollected).toFixed(2));
+    const walletDelta = Number((targetNetWallet - prevNetWallet).toFixed(2));
+
+    let tx = null;
+    if (walletDelta > 0) {
+        const desc = discountAmount > 0
+            ? `Service earning for booking #${b.booking_number} (Gross: ₹${grossAmount.toFixed(2)}, Platform Commission: ₹${commissionAmount.toFixed(2)}, Coupon Subsidy: ₹${discountAmount.toFixed(2)}, Net Credited: ₹${walletDelta.toFixed(2)})`
+            : `Service earning for booking #${b.booking_number} (Gross: ₹${grossAmount.toFixed(2)}, Platform Commission: ₹${commissionAmount.toFixed(2)}, Net Credited: ₹${walletDelta.toFixed(2)})`;
+
+        tx = await creditPartnerWallet({
+            serviceCenterId,
+            bookingId,
+            amount: walletDelta,
+            tag: extraAmount > 0 ? "EXTRA_CHARGE_EARNING" : "SERVICE_EARNING",
+            description: desc,
+            client,
+        });
+    } else if (walletDelta < 0) {
+        const debitAmount = Math.abs(walletDelta);
+        const desc = `Platform commission deduction for cash booking #${b.booking_number} (Cash collected by partner: ₹${cashCollected.toFixed(2)}, Platform Commission: ₹${debitAmount.toFixed(2)})`;
+
+        tx = await debitPartnerWallet({
+            serviceCenterId,
+            bookingId,
+            amount: debitAmount,
+            tag: "PLATFORM_COMMISSION",
+            description: desc,
+            allowNegative: true,
+            client,
+        });
+    }
+
+    return {
+        grossAmount,
+        commissionAmount,
+        discountAmount,
+        partnerTotalShare,
+        cashCollected,
+        walletDelta,
+        transaction: tx,
+    };
+};
+
+/**
+ * Finish service on a booking (adds extra amount, recalculates totals, generates QR or settles cash, sends push notification).
  */
 export const finishBookingService = async ({
     serviceCenterId,
@@ -327,22 +427,28 @@ export const finishBookingService = async ({
     const basePrice = Number(booking.base_price || 0);
     const deliveryCharge = Number(booking.delivery_charge || 0);
     const discountAmount = Number(booking.discount_amount || 0);
+    const commissionAmount = Number(booking.commission_amount || 0);
     let paidAmount = Number(booking.paid_amount || 0);
 
-    // Final total amount = base + delivery + extra - discount
-    const newTotalAmount = Number((basePrice + deliveryCharge + numExtra - discountAmount).toFixed(2));
+    const grossServiceTotal = Number((basePrice + deliveryCharge + numExtra).toFixed(2));
+    const partnerTotalShare = Math.max(0, Number((grossServiceTotal - commissionAmount).toFixed(2)));
+
+    // Final total payable by customer = gross - discount (coupon)
+    const newTotalAmount = Number((grossServiceTotal - discountAmount).toFixed(2));
     let newDueAmount = Math.max(0, Number((newTotalAmount - paidAmount).toFixed(2)));
 
     let finalPaymentStatus = booking.payment_status;
     let finalPaymentMode = booking.payment_mode;
 
+    const isCashMode = isCashCollected === true || String(paymentMode).toUpperCase() === "CASH";
+    let qrCode = null;
+    let walletSyncResult = null;
+
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
 
-        // If partner collected remaining due via CASH on the spot
-        const cashSettled = isCashCollected === true || String(paymentMode).toUpperCase() === "CASH";
-        if (cashSettled && newDueAmount > 0) {
+        if (isCashMode && newDueAmount > 0) {
             const cashCollectedAmount = newDueAmount;
             paidAmount = Number((paidAmount + cashCollectedAmount).toFixed(2));
             newDueAmount = 0.00;
@@ -365,6 +471,7 @@ export const finishBookingService = async ({
             finalPaymentStatus = "PAID";
         } else {
             finalPaymentStatus = paidAmount > 0 ? "PARTIALLY_PAID" : "PENDING";
+            finalPaymentMode = "ONLINE";
         }
 
         await client.query(
@@ -392,6 +499,15 @@ export const finishBookingService = async ({
             ]
         );
 
+        // Synchronize wallet settlement if payment is completed (or cash settled)
+        if (newDueAmount === 0 || isCashMode) {
+            walletSyncResult = await syncBookingWalletSettlement({
+                client,
+                serviceCenterId,
+                bookingId,
+            });
+        }
+
         await client.query("COMMIT");
     } catch (err) {
         await client.query("ROLLBACK");
@@ -400,7 +516,21 @@ export const finishBookingService = async ({
         client.release();
     }
 
-    // Dispatch FCM Push Notification to the Customer
+    // If online mode with pending due, generate Dynamic UPI QR Code for instant scanning
+    if (!isCashMode && newDueAmount > 0) {
+        try {
+            qrCode = await createDynamicUpiQrCode({
+                bookingId,
+                bookingNumber: booking.booking_number,
+                amount: newDueAmount,
+                serviceCenterId,
+            });
+        } catch (qrErr) {
+            console.error("[Razorpay QR] Error creating dynamic QR code:", qrErr.message);
+        }
+    }
+
+    // Dispatch FCM Push Notification to Customer
     let notificationResult = null;
     try {
         const title = newDueAmount > 0
@@ -409,7 +539,7 @@ export const finishBookingService = async ({
 
         const reasonNote = extraAmountReason ? ` (${extraAmountReason})` : "";
         const body = newDueAmount > 0
-            ? `Your vehicle service (${booking.booking_number}) is completed. Extra amount ₹${numExtra.toFixed(2)}${reasonNote} was added. Total remaining due: ₹${newDueAmount.toFixed(2)}. Please complete the payment.`
+            ? `Your vehicle service (${booking.booking_number}) is completed. Extra amount ₹${numExtra.toFixed(2)}${reasonNote} was added. Total remaining due: ₹${newDueAmount.toFixed(2)}. Please complete payment via UPI QR or App.`
             : `Your vehicle service (${booking.booking_number}) has been completed by ${booking.service_center_name}. Thank you!`;
 
         notificationResult = await sendFcmNotificationToUser({
@@ -425,6 +555,8 @@ export const finishBookingService = async ({
                 paidAmount: paidAmount.toFixed(2),
                 dueAmount: newDueAmount.toFixed(2),
                 paymentStatus: finalPaymentStatus,
+                qrCodeUrl: qrCode?.imageUrl || "",
+                upiUrl: qrCode?.upiUrl || "",
             },
         });
     } catch (notifErr) {
@@ -434,13 +566,27 @@ export const finishBookingService = async ({
     const updatedBooking = await getPartnerBookingDetails({ serviceCenterId, bookingId });
     return {
         booking: updatedBooking,
+        qrCode,
+        financialBreakdown: {
+            basePrice,
+            deliveryCharge,
+            extraAmount: numExtra,
+            grossServicePrice: grossServiceTotal,
+            discountSponsoredByMyYaan: discountAmount,
+            customerTotalPayable: newTotalAmount,
+            customerPaidAmount: paidAmount,
+            remainingDueToPay: newDueAmount,
+            platformCommission: commissionAmount,
+            partnerTotalShare,
+            walletSettlement: walletSyncResult,
+        },
         notification: notificationResult,
     };
 };
 
 /**
- * Record a payment on a booking (CASH collected or ONLINE payment).
- * If ONLINE, credits the service partner's wallet immediately!
+ * Record a payment on a booking (CASH collected or ONLINE payment via QR/gateway).
+ * Automatically updates partner's wallet with commission transparency.
  */
 export const recordBookingPayment = async ({
     serviceCenterId,
@@ -489,6 +635,7 @@ export const recordBookingPayment = async ({
         paymentStatus = "PARTIALLY_PAID";
     }
 
+    let walletSyncResult = null;
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
@@ -519,18 +666,12 @@ export const recordBookingPayment = async ({
             [newPaidAmount, newDueAmount, paymentStatus, bookingId]
         );
 
-        // If ONLINE payment, credit service partner's wallet
-        if (mode === "ONLINE") {
-            const tag = Number(booking.extra_amount || 0) > 0 ? "EXTRA_CHARGE_EARNING" : "SERVICE_EARNING";
-            await creditPartnerWallet({
-                serviceCenterId,
-                bookingId,
-                amount: payAmount,
-                tag,
-                description: `Payment received for booking ${booking.booking_number}`,
-                client,
-            });
-        }
+        // Synchronize wallet ledger
+        walletSyncResult = await syncBookingWalletSettlement({
+            client,
+            serviceCenterId,
+            bookingId,
+        });
 
         await client.query("COMMIT");
     } catch (err) {
@@ -540,5 +681,36 @@ export const recordBookingPayment = async ({
         client.release();
     }
 
-    return getPartnerBookingDetails({ serviceCenterId, bookingId });
+    const updatedBooking = await getPartnerBookingDetails({ serviceCenterId, bookingId });
+    return {
+        booking: updatedBooking,
+        walletSettlement: walletSyncResult,
+    };
+};
+
+/**
+ * Checks the real-time payment status of a booking (used by partner app when displaying QR code).
+ */
+export const getBookingQrPaymentStatus = async ({ serviceCenterId, bookingId }) => {
+    const booking = await getPartnerBookingDetails({ serviceCenterId, bookingId });
+    if (!booking) {
+        const error = new Error("Booking not found");
+        error.statusCode = 404;
+        throw error;
+    }
+
+    const isPaid = Number(booking.pricing?.dueAmount || 0) === 0 ||
+                   booking.paymentStatus === "PAID" ||
+                   booking.paymentStatus === "CASH_COLLECTED";
+
+    return {
+        bookingId,
+        bookingNumber: booking.bookingNumber,
+        isPaid,
+        paymentStatus: booking.paymentStatus,
+        paymentMode: booking.paymentMode,
+        paidAmount: Number(booking.pricing?.paidAmount || 0),
+        dueAmount: Number(booking.pricing?.dueAmount || 0),
+        finalAmount: Number(booking.pricing?.finalAmount || 0),
+    };
 };
