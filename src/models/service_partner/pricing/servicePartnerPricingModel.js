@@ -26,7 +26,24 @@ const validCenterService = async (client, userId, serviceCenterId, serviceId) =>
     return result.rows[0] ?? null;
 };
 
-export const getPricingCatalog = async ({ userId, serviceCenterId = null, serviceId, vehicleCategory = null }) => {
+const formatMediaUrl = (url) => {
+    if (!url) return url;
+    // Strip absolute origin if present (e.g. http://localhost:3001/api/... -> /api/...)
+    let path = url;
+    if (path.startsWith("http://") || path.startsWith("https://")) {
+        try {
+            const parsed = new URL(path);
+            path = parsed.pathname;
+        } catch {
+            // retain path
+        }
+    }
+    // Ensure path begins with a single leading slash: "/api/media/med_..."
+    const clean = path.replace(/^\/+/, "");
+    return `/${clean}`;
+};
+
+export const getPricingCatalog = async ({ userId, serviceCenterId = null, serviceId, vehicleCategory = null, baseUrl = null }) => {
     let resolvedCenterId = serviceCenterId;
     if (!resolvedCenterId) {
         const center = await getMyServiceCenter(userId);
@@ -163,7 +180,17 @@ export const getPricingCatalog = async ({ userId, serviceCenterId = null, servic
         serviceCenterId: resolvedCenterId,
         serviceId,
         vehicleCategory: category,
+        baseUrl,
     });
+
+    const formattedBrands = brandsQuery.rows.map((b) => ({
+        ...b,
+        logoUrl: formatMediaUrl(b.logoUrl, baseUrl),
+        models: (b.models || []).map((m) => ({
+            ...m,
+            imageUrl: formatMediaUrl(m.imageUrl, baseUrl),
+        })),
+    }));
 
     return {
         serviceId: service.serviceId,
@@ -173,12 +200,12 @@ export const getPricingCatalog = async ({ userId, serviceCenterId = null, servic
         vehicleCategory: category,
         deliveryModes,
         serviceOptions,
-        brands: brandsQuery.rows,
+        brands: formattedBrands,
         existingPricing,
     };
 };
 
-export const getServicePricing = async ({ userId, serviceCenterId = null, serviceId, vehicleCategory = null, serviceOptionId = null }) => {
+export const getServicePricing = async ({ userId, serviceCenterId = null, serviceId, vehicleCategory = null, serviceOptionId = null, baseUrl = null }) => {
     let resolvedCenterId = serviceCenterId;
     if (!resolvedCenterId) {
         const center = await getMyServiceCenter(userId);
@@ -241,7 +268,15 @@ export const getServicePricing = async ({ userId, serviceCenterId = null, servic
         [userId, resolvedCenterId, serviceId, cat, serviceOptionId]
     );
 
-    return result.rows;
+    return result.rows.map((row) => ({
+        ...row,
+        models: (row.models || []).map((m) => ({
+            ...m,
+            imageUrl: formatMediaUrl(m.imageUrl, baseUrl),
+            companyLogoUrl: formatMediaUrl(m.companyLogoUrl, baseUrl),
+            logoUrl: formatMediaUrl(m.logoUrl, baseUrl),
+        })),
+    }));
 };
 
 const saveSinglePriceItem = async (client, { serviceCenterId, service, item }) => {

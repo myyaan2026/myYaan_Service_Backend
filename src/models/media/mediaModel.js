@@ -60,7 +60,7 @@ export const saveMediaFile = async ({
         fileName: row.fileName,
         mimeType: row.mimeType,
         fileSize: Number(row.fileSize),
-        url: `/api/media/${row.mediaCode}`,
+        url: `api/media/${row.mediaCode}`,
         createdAt: row.createdAt,
     };
 };
@@ -144,6 +144,6 @@ export const resolveMediaReference = async (identifier) => {
     return {
         numericId: Number(media.mediaId),
         mediaCode: media.mediaCode,
-        url: `/api/media/${media.mediaCode}`,
+        url: `api/media/${media.mediaCode}`,
     };
 };
