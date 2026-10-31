@@ -1,9 +1,13 @@
 import pool from "../../config/db.js";
+import { resolveMediaReference } from "../media/mediaModel.js";
 
 const serviceSelect = `SELECT service_id::INTEGER AS "serviceId", service_code AS "serviceCode",
     service_name AS "serviceName", service_type AS "serviceType" FROM service_types`;
 const centerSelect = `SELECT service_center_id::INTEGER AS "serviceCenterId",
-    service_center_name AS "serviceCenterName", service_center_pic_url AS "serviceCenterPicUrl",
+    service_center_name AS "serviceCenterName",
+    COALESCE(service_center_pic_media_code, service_center_pic_id::text) AS "mediaId",
+    COALESCE(service_center_pic_media_code, service_center_pic_id::text) AS "serviceCenterPicId",
+    service_center_pic_url AS "serviceCenterPicUrl",
     address_line_1 AS "addressLine1", address_line_2 AS "addressLine2",
     city, state, pincode, latitude, longitude, is_active AS "isActive",
     created_at AS "createdAt", updated_at AS "updatedAt" FROM service_centers`;
@@ -102,55 +106,103 @@ const withPartner = async (userId, action) => {
     finally { client.release(); }
 };
 
-const centerValues = (details) => [details.userId, details.serviceCenterName,
-    details.serviceCenterPicUrl, details.addressLine1, details.addressLine2,
-    details.city, details.state, details.pincode, details.latitude, details.longitude];
+const resolveCenterMedia = async (details) => {
+    let picId = null;
+    let picCode = null;
+    let picUrl = details.serviceCenterPicUrl || null;
+
+    if (details.serviceCenterPicId) {
+        const resolved = await resolveMediaReference(details.serviceCenterPicId);
+        if (!resolved) {
+            return { status: "media_not_found" };
+        }
+        picId = resolved.numericId;
+        picCode = resolved.mediaCode;
+        picUrl = resolved.url;
+    }
+    return { status: "ok", picId, picCode, picUrl };
+};
 
 export const createServiceCenter = (details) => withPartner(details.userId, async (client) => {
+    const media = await resolveCenterMedia(details);
+    if (media.status === "media_not_found") return media;
     const result = await client.query(
-        `INSERT INTO service_centers (user_id,service_center_name,service_center_pic_url,
-            address_line_1,address_line_2,city,state,pincode,latitude,longitude)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-         RETURNING service_center_id::INTEGER AS "serviceCenterId"`, centerValues(details)
+        `INSERT INTO service_centers (user_id,service_center_name,service_center_pic_id,
+            service_center_pic_media_code,service_center_pic_url,address_line_1,
+            address_line_2,city,state,pincode,latitude,longitude)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+         RETURNING service_center_id::INTEGER AS "serviceCenterId"`,
+        [
+            details.userId, details.serviceCenterName, media.picId, media.picCode, media.picUrl,
+            details.addressLine1, details.addressLine2, details.city, details.state, details.pincode,
+            details.latitude, details.longitude,
+        ]
     );
     return { status: "created", ...result.rows[0] };
 });
 
 export const updateServiceCenter = (details) => withPartner(details.userId, async (client) => {
+    const media = await resolveCenterMedia(details);
+    if (media.status === "media_not_found") return media;
     const result = await client.query(
-        `UPDATE service_centers SET service_center_name=$2,service_center_pic_url=$3,
-            address_line_1=$4,address_line_2=$5,city=$6,state=$7,pincode=$8,
-            latitude=$9,longitude=$10,updated_at=CURRENT_TIMESTAMP
-         WHERE user_id=$1 AND service_center_id=$11 AND is_active=TRUE RETURNING service_center_id`,
-        [...centerValues(details), details.serviceCenterId]
+        `UPDATE service_centers
+         SET service_center_name=$2,
+             service_center_pic_id=COALESCE($3, service_center_pic_id),
+             service_center_pic_media_code=COALESCE($4, service_center_pic_media_code),
+             service_center_pic_url=COALESCE($5, service_center_pic_url),
+             address_line_1=$6,address_line_2=$7,city=$8,state=$9,pincode=$10,
+             latitude=$11,longitude=$12,updated_at=CURRENT_TIMESTAMP
+         WHERE user_id=$1 AND service_center_id=$13 AND is_active=TRUE RETURNING service_center_id`,
+        [
+            details.userId, details.serviceCenterName, media.picId, media.picCode, media.picUrl,
+            details.addressLine1, details.addressLine2, details.city, details.state, details.pincode,
+            details.latitude, details.longitude, details.serviceCenterId,
+        ]
     );
     return result.rowCount ? { status: "saved" } : { status: "center_not_found" };
 });
 
 export const saveMyServiceCenter = (details) => withPartner(details.userId, async (client) => {
+    const media = await resolveCenterMedia(details);
+    if (media.status === "media_not_found") return media;
+
     const existing = await client.query(
         `SELECT service_center_id FROM service_centers
          WHERE user_id=$1 AND is_active=TRUE
          ORDER BY created_at, service_center_id LIMIT 1 FOR UPDATE`,
         [details.userId]
     );
+
     if (!existing.rowCount) {
         const created = await client.query(
-            `INSERT INTO service_centers (user_id,service_center_name,service_center_pic_url,
-                address_line_1,address_line_2,city,state,pincode,latitude,longitude)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+            `INSERT INTO service_centers (user_id,service_center_name,service_center_pic_id,
+                service_center_pic_media_code,service_center_pic_url,address_line_1,
+                address_line_2,city,state,pincode,latitude,longitude)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
              RETURNING service_center_id::INTEGER AS "serviceCenterId"`,
-            centerValues(details)
+            [
+                details.userId, details.serviceCenterName, media.picId, media.picCode, media.picUrl,
+                details.addressLine1, details.addressLine2, details.city, details.state, details.pincode,
+                details.latitude, details.longitude,
+            ]
         );
         return { status: "created", ...created.rows[0] };
     }
     const serviceCenterId = Number(existing.rows[0].service_center_id);
     await client.query(
-        `UPDATE service_centers SET service_center_name=$2,service_center_pic_url=$3,
-            address_line_1=$4,address_line_2=$5,city=$6,state=$7,pincode=$8,
-            latitude=$9,longitude=$10,updated_at=CURRENT_TIMESTAMP
-         WHERE user_id=$1 AND service_center_id=$11`,
-        [...centerValues(details), serviceCenterId]
+        `UPDATE service_centers
+         SET service_center_name=$2,
+             service_center_pic_id=COALESCE($3, service_center_pic_id),
+             service_center_pic_media_code=COALESCE($4, service_center_pic_media_code),
+             service_center_pic_url=COALESCE($5, service_center_pic_url),
+             address_line_1=$6,address_line_2=$7,city=$8,state=$9,pincode=$10,
+             latitude=$11,longitude=$12,updated_at=CURRENT_TIMESTAMP
+         WHERE user_id=$1 AND service_center_id=$13`,
+        [
+            details.userId, details.serviceCenterName, media.picId, media.picCode, media.picUrl,
+            details.addressLine1, details.addressLine2, details.city, details.state, details.pincode,
+            details.latitude, details.longitude, serviceCenterId,
+        ]
     );
     return { status: "saved", serviceCenterId };
 });

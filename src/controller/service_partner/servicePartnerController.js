@@ -16,7 +16,13 @@ const parseCenter = (req, includeId) => ({
     userId: req.auth.userId,
     ...(includeId && { serviceCenterId: positiveId(req.body.serviceCenterId) }),
     serviceCenterName: cleanText(req.body.serviceCenterName),
-    serviceCenterPicUrl: cleanText(req.body.serviceCenterPicUrl) || null,
+    serviceCenterPicId: cleanText(
+        req.body.serviceCenterPicId ||
+        req.body.service_center_pic_id ||
+        req.body.mediaId ||
+        req.body.media_id
+    ) || null,
+    serviceCenterPicUrl: cleanText(req.body.serviceCenterPicUrl || req.body.service_center_pic_url) || null,
     addressLine1: cleanText(req.body.addressLine1),
     addressLine2: cleanText(req.body.addressLine2) || null,
     city: cleanText(req.body.city), state: cleanText(req.body.state),
@@ -79,7 +85,9 @@ export const createCenter = async (req,res,next) => {
     try {
         const result=await createServiceCenter(details);
         if(result.status==="partner_not_found") return sendResponse(res,404,"Verified service partner not found");
-        return sendResponse(res,201,"Service centre created successfully",{serviceCenterId:result.serviceCenterId});
+        if(result.status==="media_not_found") return sendResponse(res,404,"Service center image / media not found. Please upload the image first.");
+        const center=await getServiceCenter(req.auth.userId,result.serviceCenterId);
+        return sendResponse(res,201,"Service centre created successfully",center || {serviceCenterId:result.serviceCenterId});
     } catch(error){ return next(error); }
 };
 
@@ -88,7 +96,9 @@ export const updateCenter = async (req,res,next) => {
     try {
         const result=await updateServiceCenter(details);
         if(result.status==="center_not_found") return sendResponse(res,404,"Service centre not found");
-        return sendResponse(res,200,"Details are filled successfully");
+        if(result.status==="media_not_found") return sendResponse(res,404,"Service center image / media not found. Please upload the image first.");
+        const center=await getServiceCenter(req.auth.userId,details.serviceCenterId);
+        return sendResponse(res,200,"Details are filled successfully",center);
     } catch(error){ return next(error); }
 };
 
@@ -105,7 +115,9 @@ export const updateMyServiceCenterAddress = async (req,res,next) => {
     try {
         const result=await saveMyServiceCenter(details);
         if(result.status==="partner_not_found") return sendResponse(res,404,"Verified service partner not found");
-        return sendResponse(res,200,"Service centre address saved successfully",{serviceCenterId:result.serviceCenterId});
+        if(result.status==="media_not_found") return sendResponse(res,404,"Service center image / media not found. Please upload the image first.");
+        const center=await getMyServiceCenter(req.auth.userId);
+        return sendResponse(res,200,"Service centre address saved successfully",center);
     } catch(error){ return next(error); }
 };
 

@@ -123,6 +123,7 @@ export const getPricingCatalog = async ({ userId, serviceCenterId = null, servic
         `SELECT company.${c.companyId}::INTEGER AS "companyId",
                 company.company_name AS "companyName",
                 company.company_short_name AS "companyShortName",
+                COALESCE(company.logo_media_code, company.logo_media_id::text) AS "logoMediaId",
                 company.logo_url AS "logoUrl",
                 EXISTS (
                     SELECT 1 FROM ${c.companyMap} mapping
@@ -133,6 +134,7 @@ export const getPricingCatalog = async ({ userId, serviceCenterId = null, servic
                         'modelId', model.${c.modelId},
                         'modelName', model.model_name,
                         'modelShortName', model.model_short_name,
+                        'imageMediaId', COALESCE(model.image_media_code, model.image_media_id::text),
                         'imageUrl', model.image_url,
                         'vehicleType', model.vehicle_type,
                         'engineCc', model.engine_cc
@@ -210,11 +212,14 @@ export const getServicePricing = async ({ userId, serviceCenterId = null, servic
                         'modelId', model.${c.modelId},
                         'modelName', model.model_name,
                         'modelShortName', model.model_short_name,
+                        'imageMediaId', COALESCE(model.image_media_code, model.image_media_id::text),
                         'imageUrl', model.image_url,
                         'companyId', company.${c.companyId},
                         'companyName', company.company_name,
                         'companyShortName', company.company_short_name,
+                        'companyLogoMediaId', COALESCE(company.logo_media_code, company.logo_media_id::text),
                         'companyLogoUrl', company.logo_url,
+                        'logoMediaId', COALESCE(company.logo_media_code, company.logo_media_id::text),
                         'logoUrl', company.logo_url,
                         'overridePrice', selected.override_price::FLOAT,
                         'effectivePrice', COALESCE(selected.override_price, config.default_price)::FLOAT

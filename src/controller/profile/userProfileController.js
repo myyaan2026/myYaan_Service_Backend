@@ -16,9 +16,16 @@ export const getMyProfile = async (req, res, next) => {
 };
 
 export const updateMyProfile = async (req, res, next) => {
+    const profilePicId = cleanText(
+        req.body.profilePicId ||
+        req.body.profile_pic_id ||
+        req.body.mediaId ||
+        req.body.media_id
+    );
     const details = {
         userId: req.auth.userId,
-        profilePicUrl: cleanText(req.body.profilePicUrl) || null,
+        profilePicId: profilePicId || null,
+        profilePicUrl: cleanText(req.body.profilePicUrl || req.body.profile_pic_url) || null,
         firstName: cleanText(req.body.firstName),
         lastName: cleanText(req.body.lastName),
         email: cleanText(req.body.email).toLowerCase(),
@@ -37,7 +44,11 @@ export const updateMyProfile = async (req, res, next) => {
         if (result.status === "same_mobile") {
             return sendResponse(res, 400, "Alternative mobile must differ from the registered mobile");
         }
-        return sendResponse(res, 200, "Details are filled successfully");
+        if (result.status === "media_not_found") {
+            return sendResponse(res, 404, "Profile picture / media not found. Please upload the image first.");
+        }
+        const profile = await getUserProfile(req.auth.userId);
+        return sendResponse(res, 200, "Details are filled successfully", profile);
     } catch (error) {
         return next(error);
     }

@@ -22,6 +22,7 @@ export const getVehicleCompanyCatalog = async (options) => {
          SELECT company.${c.companyId}::INTEGER AS "companyId",
                 company.company_name AS "companyName",
                 company.company_short_name AS "companyShortName",
+                COALESCE(company.logo_media_code, company.logo_media_id::text) AS "logoMediaId",
                 company.logo_url AS "logoUrl",
                 EXISTS (
                     SELECT 1 FROM ${c.companyMap} mapping
@@ -62,6 +63,7 @@ export const getPartnerVehicleSupport = async ({ userId, serviceCenterId = null,
                         'companyId', company.bike_company_id,
                         'companyName', company.company_name,
                         'companyShortName', company.company_short_name,
+                        'logoMediaId', COALESCE(company.logo_media_code, company.logo_media_id::text),
                         'logoUrl', company.logo_url
                     ) ORDER BY company.company_name)
                     FROM service_center_bike_companies mapping
@@ -76,6 +78,7 @@ export const getPartnerVehicleSupport = async ({ userId, serviceCenterId = null,
                         'companyId', company.car_company_id,
                         'companyName', company.company_name,
                         'companyShortName', company.company_short_name,
+                        'logoMediaId', COALESCE(company.logo_media_code, company.logo_media_id::text),
                         'logoUrl', company.logo_url
                     ) ORDER BY company.company_name)
                     FROM service_center_car_companies mapping

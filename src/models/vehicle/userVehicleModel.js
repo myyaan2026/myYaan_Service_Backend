@@ -1,16 +1,18 @@
 import pool from "../../config/db.js";
 
-const catalogForType = (type) => type.includes("BIKE")
+const catalogForType = (type) => String(type || "").toUpperCase().includes("BIKE")
     ? { companies: "bike_companies", companyId: "bike_company_id", models: "bike_models", modelId: "bike_model_id" }
     : { companies: "car_companies", companyId: "car_company_id", models: "car_models", modelId: "car_model_id" };
-const vehicleFields = ({ vehicleType, companyId, modelId }) => vehicleType.includes("BIKE")
+const vehicleFields = ({ vehicleType, companyId, modelId }) => String(vehicleType || "").toUpperCase().includes("BIKE")
     ? [companyId, modelId, null, null] : [null, null, companyId, modelId];
 
 const vehicleSelect = `SELECT detail.vehicle_id AS "vehicleId", detail.vehicle_type AS "vehicleType",
     detail.vehicle_number AS "vehicleNumber", detail.is_primary AS "isPrimary",
     COALESCE(bikeCompany.company_name, carCompany.company_name) AS "companyName",
+    COALESCE(bikeCompany.logo_media_code, bikeCompany.logo_media_id::text, carCompany.logo_media_code, carCompany.logo_media_id::text) AS "logoMediaId",
     COALESCE(bikeCompany.logo_url, carCompany.logo_url) AS "logoUrl",
     COALESCE(bikeModel.model_name, carModel.model_name) AS "modelName",
+    COALESCE(bikeModel.image_media_code, bikeModel.image_media_id::text, carModel.image_media_code, carModel.image_media_id::text) AS "imageMediaId",
     COALESCE(bikeModel.image_url, carModel.image_url) AS "imageUrl",
     COALESCE(detail.bike_company_id, detail.car_company_id) AS "companyId",
     COALESCE(detail.bike_model_id, detail.car_model_id) AS "modelId",
@@ -25,6 +27,7 @@ export const getVehicleCompanies = async (vehicleType) => {
     const c = catalogForType(vehicleType);
     const result = await pool.query(`SELECT company.${c.companyId} AS "companyId", company.company_name AS "companyName",
         company.company_short_name AS "companyShortName", company.company_long_name AS "companyLongName",
+        COALESCE(company.logo_media_code, company.logo_media_id::text) AS "logoMediaId",
         company.logo_url AS "logoUrl"
         FROM ${c.companies} company WHERE company.is_enabled=TRUE AND EXISTS
         (SELECT 1 FROM ${c.models} model WHERE model.${c.companyId}=company.${c.companyId}
@@ -32,14 +35,18 @@ export const getVehicleCompanies = async (vehicleType) => {
     return result.rows;
 };
 
-export const getVehicleModels = async (vehicleType, companyId = null) => {
+export const getVehicleModels = async (vehicleTypeOrOptions, maybeCompanyId = null) => {
+    const vehicleType = typeof vehicleTypeOrOptions === "object" ? vehicleTypeOrOptions?.vehicleType : vehicleTypeOrOptions;
+    const companyId = typeof vehicleTypeOrOptions === "object" ? vehicleTypeOrOptions?.companyId : maybeCompanyId;
     const c = catalogForType(vehicleType); const values = [vehicleType];
     const filter = companyId ? ` AND model.${c.companyId}=$2` : "";
     if (companyId) values.push(companyId);
     const result = await pool.query(`SELECT model.${c.modelId} AS "modelId", model.model_name AS "modelName",
         model.model_short_name AS "modelShortName", model.model_long_name AS "modelLongName",
+        COALESCE(model.image_media_code, model.image_media_id::text) AS "imageMediaId",
         model.image_url AS "imageUrl", model.engine_cc AS "engineCc",
         company.${c.companyId} AS "companyId", company.company_name AS "companyName",
+        COALESCE(company.logo_media_code, company.logo_media_id::text) AS "logoMediaId",
         company.logo_url AS "logoUrl"
         FROM ${c.models} model JOIN ${c.companies} company ON company.${c.companyId}=model.${c.companyId}
         WHERE model.is_enabled=TRUE AND company.is_enabled=TRUE AND model.vehicle_type=$1${filter}

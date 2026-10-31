@@ -1,9 +1,12 @@
 import pool from "../../config/db.js";
+import { resolveMediaReference } from "../media/mediaModel.js";
 
 export const getUserProfile = async (userId) => {
     const result = await pool.query(
         `SELECT users.user_id AS "userId", users.mobile, roles.code AS role,
                 users.is_profile_updated AS "isProfileUpdated",
+                COALESCE(profile.profile_pic_media_code, profile.profile_pic_id::text) AS "mediaId",
+                COALESCE(profile.profile_pic_media_code, profile.profile_pic_id::text) AS "profilePicId",
                 profile.profile_pic_url AS "profilePicUrl",
                 profile.first_name AS "firstName", profile.last_name AS "lastName",
                 profile.email, profile.alternative_mobile AS "alternativeMobile",
@@ -36,21 +39,48 @@ export const saveUserProfile = async (details) => {
             await client.query("ROLLBACK");
             return { status: "same_mobile" };
         }
+
+        // Resolve media reference if profilePicId is provided
+        let profilePicNumericId = null;
+        let profilePicMediaCode = null;
+        let finalProfilePicUrl = details.profilePicUrl || null;
+
+        if (details.profilePicId) {
+            const resolved = await resolveMediaReference(details.profilePicId);
+            if (!resolved) {
+                await client.query("ROLLBACK");
+                return { status: "media_not_found" };
+            }
+            profilePicNumericId = resolved.numericId;
+            profilePicMediaCode = resolved.mediaCode;
+            finalProfilePicUrl = resolved.url;
+        }
+
         await client.query(
             `INSERT INTO user_profiles
-                (user_id, profile_pic_url, first_name, last_name, email,
-                 alternative_mobile, is_completed)
-             VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+                (user_id, profile_pic_id, profile_pic_media_code, profile_pic_url,
+                 first_name, last_name, email, alternative_mobile, is_completed)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE)
              ON CONFLICT (user_id) DO UPDATE SET
-                profile_pic_url = EXCLUDED.profile_pic_url,
+                profile_pic_id = COALESCE(EXCLUDED.profile_pic_id, user_profiles.profile_pic_id),
+                profile_pic_media_code = COALESCE(EXCLUDED.profile_pic_media_code, user_profiles.profile_pic_media_code),
+                profile_pic_url = COALESCE(EXCLUDED.profile_pic_url, user_profiles.profile_pic_url),
                 first_name = EXCLUDED.first_name,
                 last_name = EXCLUDED.last_name,
                 email = EXCLUDED.email,
                 alternative_mobile = EXCLUDED.alternative_mobile,
                 is_completed = TRUE,
                 updated_at = CURRENT_TIMESTAMP`,
-            [details.userId, details.profilePicUrl, details.firstName,
-                details.lastName, details.email, details.alternativeMobile]
+            [
+                details.userId,
+                profilePicNumericId,
+                profilePicMediaCode,
+                finalProfilePicUrl,
+                details.firstName,
+                details.lastName,
+                details.email,
+                details.alternativeMobile,
+            ]
         );
         if (user.role === "service_partner") {
             await client.query(
