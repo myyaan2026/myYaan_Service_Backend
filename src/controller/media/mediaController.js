@@ -107,12 +107,13 @@ export const uploadMedia = async (req, res, next) => {
     }
 };
 
+const mediaCache = new Map();
+const MAX_CACHE_ITEMS = 500;
+
 /**
  * GET /api/media/:mediaId
- * Delivers the image.
- * 1. If stored in Supabase File Storage, redirects (302) to the public CDN URL.
- * 2. If client requests direct streaming (?stream=true), streams directly from storage.
- * 3. Falls back to database fileData if unmigrated.
+ * Delivers the direct binary image with proper Content-Type, inline disposition, and caching headers.
+ * Fetches from Supabase File Storage with memory caching so mobile apps receive a seamless 200 OK.
  */
 export const getMedia = async (req, res, next) => {
     try {
@@ -126,45 +127,48 @@ export const getMedia = async (req, res, next) => {
             return res.status(404).json({ status: 404, message: "Image not found" });
         }
 
-        // 1. Supabase Storage: Direct fast CDN redirect or stream
-        if (media.storageUrl) {
-            if (req.query.stream === "true") {
-                const response = await fetch(media.storageUrl);
-                if (!response.ok) {
-                    return res.status(response.status).json({ status: response.status, message: "Failed to fetch from storage" });
-                }
-                res.setHeader("Content-Type", media.mimeType);
-                res.setHeader("Content-Length", media.fileSize);
-                res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-                const buffer = Buffer.from(await response.arrayBuffer());
-                return res.end(buffer);
-            }
-            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-            return res.redirect(302, media.storageUrl);
+        const etag = `"${media.mediaCode}"`;
+        if (req.headers["if-none-match"] === etag) {
+            return res.status(304).end();
         }
 
-        // 2. Fallback to direct DB buffer if file_data is present
-        if (media.fileData) {
-            const etag = `"${media.mediaCode}"`;
-            if (req.headers["if-none-match"] === etag) {
-                return res.status(304).end();
-            }
+        let buffer = null;
 
-            res.setHeader("Content-Type", media.mimeType);
-            res.setHeader("Content-Length", media.fileData.length);
-            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-            res.setHeader("ETag", etag);
-            if (media.updatedAt || media.createdAt) {
-                res.setHeader("Last-Modified", new Date(media.updatedAt || media.createdAt).toUTCString());
+        // Check in-memory cache first for instant sub-millisecond response
+        if (mediaCache.has(media.mediaCode)) {
+            buffer = mediaCache.get(media.mediaCode);
+        } else if (media.storageUrl) {
+            // Fetch from Supabase File Storage
+            const response = await fetch(media.storageUrl);
+            if (!response.ok) {
+                return res.status(response.status).json({ status: response.status, message: "Failed to fetch from storage" });
             }
-
-            return res.end(media.fileData);
+            buffer = Buffer.from(await response.arrayBuffer());
+            if (mediaCache.size < MAX_CACHE_ITEMS) {
+                mediaCache.set(media.mediaCode, buffer);
+            }
+        } else if (media.fileData) {
+            buffer = media.fileData;
         }
 
-        return res.status(404).json({ status: 404, message: "Image data not found" });
+        if (!buffer || buffer.length === 0) {
+            return res.status(404).json({ status: 404, message: "Image data not found" });
+        }
+
+        res.setHeader("Content-Type", media.mimeType);
+        res.setHeader("Content-Length", buffer.length);
+        res.setHeader("Content-Disposition", "inline");
+        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        res.setHeader("ETag", etag);
+        if (media.updatedAt || media.createdAt) {
+            res.setHeader("Last-Modified", new Date(media.updatedAt || media.createdAt).toUTCString());
+        }
+
+        return res.status(200).end(buffer);
     } catch (error) {
         return next(error);
     }
 };
+
 
 
