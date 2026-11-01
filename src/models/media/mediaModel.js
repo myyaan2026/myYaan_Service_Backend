@@ -48,19 +48,36 @@ export const saveMediaFile = async ({
     const extension = getExtensionFromMime(finalMime, fileName);
     const storagePath = `${mediaCode}.${extension}`;
 
-    // 1. Upload to Supabase File Storage (1 GB quota)
-    const { publicUrl } = await uploadToStorage({
-        buffer: rawBuffer,
-        path: storagePath,
-        mimeType: finalMime,
-        bucket: "media",
-    });
+    let storageUrl = null;
+    let storageBucket = null;
+    let finalStoragePath = null;
+    let fileDataToSave = null;
 
-    // 2. Store metadata in PostgreSQL (file_data is NULL to preserve database size)
+    // 1. Attempt upload to Supabase File Storage (1 GB quota)
+    try {
+        const uploadResult = await uploadToStorage({
+            buffer: rawBuffer,
+            path: storagePath,
+            mimeType: finalMime,
+            bucket: "media",
+        });
+        storageUrl = uploadResult.publicUrl;
+        storageBucket = "media";
+        finalStoragePath = storagePath;
+        fileDataToSave = null; // file is safely in cloud storage, preserving DB size
+    } catch (storageErr) {
+        console.warn(`Supabase Storage upload warning: ${storageErr.message}. Falling back to database storage.`);
+        storageUrl = null;
+        storageBucket = null;
+        finalStoragePath = null;
+        fileDataToSave = rawBuffer; // fallback to DB buffer so user upload never breaks
+    }
+
+    // 2. Store metadata in PostgreSQL
     const result = await pool.query(
         `INSERT INTO media_files
             (media_code, file_name, mime_type, file_size, file_data, user_id, storage_bucket, storage_path, storage_url)
-         VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          RETURNING media_id AS "mediaId",
                    media_code AS "mediaCode",
                    uuid_token AS "uuidToken",
@@ -76,10 +93,11 @@ export const saveMediaFile = async ({
             fileName || `upload.${extension}`,
             finalMime,
             fileSize,
+            fileDataToSave,
             userId ? Number(userId) : null,
-            "media",
-            storagePath,
-            publicUrl,
+            storageBucket,
+            finalStoragePath,
+            storageUrl,
         ]
     );
 

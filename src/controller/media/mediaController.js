@@ -58,7 +58,15 @@ export const uploadMedia = async (req, res, next) => {
             mimeType = req.file.mimetype || mimeType;
         } else {
             // Case 2: Base64 string payload
-            const raw = req.body?.file || req.body?.image || req.body?.media || req.body?.fileBase64 || req.body?.imageBase64;
+            const raw = req.body?.file ||
+                        req.body?.image ||
+                        req.body?.media ||
+                        req.body?.fileBase64 ||
+                        req.body?.imageBase64 ||
+                        req.body?.profilePic ||
+                        req.body?.serviceCenterPic ||
+                        req.body?.profile_image ||
+                        req.body?.service_center_image;
             if (raw && typeof raw === "string") {
                 const trimmed = raw.trim();
                 const matches = trimmed.match(/^data:([a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+);base64,(.+)$/);
@@ -155,18 +163,21 @@ export const getMedia = async (req, res, next) => {
 
         if (!buffer) {
             if (media.storageUrl) {
-                // Fetch from Supabase File Storage
-                const response = await fetch(media.storageUrl);
-                if (!response.ok) {
-                    return res.status(response.status).json({ status: response.status, message: "Failed to fetch from storage" });
+                try {
+                    const response = await fetch(media.storageUrl);
+                    if (response.ok) {
+                        buffer = Buffer.from(await response.arrayBuffer());
+                        if (mediaCache.size >= MAX_CACHE_ITEMS) {
+                            const firstKey = mediaCache.keys().next().value;
+                            mediaCache.delete(firstKey);
+                        }
+                        mediaCache.set(media.mediaCode, { buffer, updatedTime: currentUpdatedTime });
+                    }
+                } catch (fetchErr) {
+                    console.warn(`Failed to fetch media from storageUrl: ${fetchErr.message}`);
                 }
-                buffer = Buffer.from(await response.arrayBuffer());
-                if (mediaCache.size >= MAX_CACHE_ITEMS) {
-                    const firstKey = mediaCache.keys().next().value;
-                    mediaCache.delete(firstKey);
-                }
-                mediaCache.set(media.mediaCode, { buffer, updatedTime: currentUpdatedTime });
-            } else if (media.fileData) {
+            }
+            if (!buffer && media.fileData) {
                 buffer = media.fileData;
             }
         }
