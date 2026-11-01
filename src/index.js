@@ -52,7 +52,7 @@ app.use("/api", systemRoutes);
 app.use("/api", servicePartnerRoutes);
 app.use("/api", servicePartnerProfileRoutes);
 app.get("/health", (req, res) => {
-    res.status(200).json({ status: "ok" });
+    res.status(200).json({ status: "ok", version: "2026.11.01.2" });
 });
 
 //Testing Postgres Connection 
