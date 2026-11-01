@@ -13,7 +13,7 @@ const optionalAuth = (req, res, next) => {
     return next();
 };
 
-// 1. Upload direct image into database (returns encrypted/secure mediaId)
+// 1. Upload image to Supabase File Storage (returns secure mediaId and URLs)
 router.post("/media/upload", optionalAuth, uploadMiddleware, uploadMedia);
 
 // 2. Fetch/stream direct binary image using mediaId

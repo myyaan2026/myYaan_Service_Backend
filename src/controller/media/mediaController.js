@@ -13,7 +13,7 @@ const ALLOWED_MIME_TYPES = new Set([
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
 
-// Configure multer memory storage (stores file in memory buffer before writing to DB BYTEA)
+// Configure multer memory storage (stores file in memory buffer before uploading to Supabase File Storage)
 const upload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: MAX_FILE_SIZE },
@@ -40,7 +40,7 @@ export const uploadMiddleware = (req, res, next) => {
 
 /**
  * POST /api/media/upload
- * Uploads an image directly into the database and returns its encrypted/secure mediaId.
+ * Uploads an image to Supabase File Storage and records metadata in the database.
  * Supports:
  * 1. multipart/form-data with any image field (e.g. "file", "image", "profilePic", "serviceCenterPic", "media")
  * 2. application/json with base64 data URI (e.g. { file: "data:image/png;base64,...", fileName: "img.png" })
@@ -107,8 +107,16 @@ export const uploadMedia = async (req, res, next) => {
     }
 };
 
-const mediaCache = new Map();
+export const mediaCache = new Map();
 const MAX_CACHE_ITEMS = 500;
+
+export const invalidateMediaCache = (mediaCode) => {
+    if (mediaCode) {
+        mediaCache.delete(mediaCode);
+    } else {
+        mediaCache.clear();
+    }
+};
 
 /**
  * GET /api/media/:mediaId
@@ -127,28 +135,40 @@ export const getMedia = async (req, res, next) => {
             return res.status(404).json({ status: 404, message: "Image not found" });
         }
 
-        const etag = `"${media.mediaCode}"`;
+        const etag = `"${media.mediaCode}_${media.fileSize || 0}"`;
         if (req.headers["if-none-match"] === etag) {
             return res.status(304).end();
         }
 
         let buffer = null;
+        const currentUpdatedTime = new Date(media.updatedAt || media.createdAt || 0).getTime();
 
         // Check in-memory cache first for instant sub-millisecond response
         if (mediaCache.has(media.mediaCode)) {
-            buffer = mediaCache.get(media.mediaCode);
-        } else if (media.storageUrl) {
-            // Fetch from Supabase File Storage
-            const response = await fetch(media.storageUrl);
-            if (!response.ok) {
-                return res.status(response.status).json({ status: response.status, message: "Failed to fetch from storage" });
+            const cached = mediaCache.get(media.mediaCode);
+            if (cached && cached.updatedTime === currentUpdatedTime) {
+                buffer = cached.buffer;
+            } else {
+                mediaCache.delete(media.mediaCode);
             }
-            buffer = Buffer.from(await response.arrayBuffer());
-            if (mediaCache.size < MAX_CACHE_ITEMS) {
-                mediaCache.set(media.mediaCode, buffer);
+        }
+
+        if (!buffer) {
+            if (media.storageUrl) {
+                // Fetch from Supabase File Storage
+                const response = await fetch(media.storageUrl);
+                if (!response.ok) {
+                    return res.status(response.status).json({ status: response.status, message: "Failed to fetch from storage" });
+                }
+                buffer = Buffer.from(await response.arrayBuffer());
+                if (mediaCache.size >= MAX_CACHE_ITEMS) {
+                    const firstKey = mediaCache.keys().next().value;
+                    mediaCache.delete(firstKey);
+                }
+                mediaCache.set(media.mediaCode, { buffer, updatedTime: currentUpdatedTime });
+            } else if (media.fileData) {
+                buffer = media.fileData;
             }
-        } else if (media.fileData) {
-            buffer = media.fileData;
         }
 
         if (!buffer || buffer.length === 0) {
