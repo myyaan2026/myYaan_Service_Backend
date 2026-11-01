@@ -1,15 +1,34 @@
 import pool from "../../config/db.js";
 import { generateMediaCode, encryptMediaId, decryptMediaId } from "../../utils/mediaSecurity.js";
+import { uploadToStorage } from "../../utils/supabaseStorage.js";
+
+const MIME_EXT_MAP = {
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "image/svg+xml": "svg",
+    "image/gif": "gif",
+};
+
+export const getExtensionFromMime = (mimeType, fallbackFileName = "") => {
+    if (fallbackFileName && fallbackFileName.includes(".")) {
+        const ext = fallbackFileName.split(".").pop().toLowerCase();
+        if (ext && ext.length <= 4) return ext;
+    }
+    return MIME_EXT_MAP[mimeType?.toLowerCase()] || "jpg";
+};
 
 /**
- * Saves a binary image directly into the database.
+ * Saves a binary image directly into Supabase File Storage,
+ * and records metadata and public storage reference in PostgreSQL.
  * 
  * @param {Object} options
  * @param {string} options.fileName
  * @param {string} options.mimeType
  * @param {Buffer} options.fileData - Raw binary buffer
  * @param {number|null} options.userId
- * @returns {Promise<Object>} Stored media metadata including secure mediaId and direct URL
+ * @returns {Promise<Object>} Stored media metadata including secure mediaId, relative URL, and direct CDN URL
  */
 export const saveMediaFile = async ({
     fileName,
@@ -25,25 +44,42 @@ export const saveMediaFile = async ({
 
     const mediaCode = generateMediaCode();
     const fileSize = rawBuffer.length;
+    const finalMime = mimeType || "application/octet-stream";
+    const extension = getExtensionFromMime(finalMime, fileName);
+    const storagePath = `${mediaCode}.${extension}`;
 
+    // 1. Upload to Supabase File Storage (1 GB quota)
+    const { publicUrl } = await uploadToStorage({
+        buffer: rawBuffer,
+        path: storagePath,
+        mimeType: finalMime,
+        bucket: "media",
+    });
+
+    // 2. Store metadata in PostgreSQL (file_data is NULL to preserve database size)
     const result = await pool.query(
         `INSERT INTO media_files
-            (media_code, file_name, mime_type, file_size, file_data, user_id)
-         VALUES ($1, $2, $3, $4, $5, $6)
+            (media_code, file_name, mime_type, file_size, file_data, user_id, storage_bucket, storage_path, storage_url)
+         VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8)
          RETURNING media_id AS "mediaId",
                    media_code AS "mediaCode",
                    uuid_token AS "uuidToken",
                    file_name AS "fileName",
                    mime_type AS "mimeType",
                    file_size AS "fileSize",
+                   storage_bucket AS "storageBucket",
+                   storage_path AS "storagePath",
+                   storage_url AS "storageUrl",
                    created_at AS "createdAt"`,
         [
             mediaCode,
-            fileName || "upload.jpg",
-            mimeType || "application/octet-stream",
+            fileName || `upload.${extension}`,
+            finalMime,
             fileSize,
-            rawBuffer,
             userId ? Number(userId) : null,
+            "media",
+            storagePath,
+            publicUrl,
         ]
     );
 
@@ -60,13 +96,14 @@ export const saveMediaFile = async ({
         fileName: row.fileName,
         mimeType: row.mimeType,
         fileSize: Number(row.fileSize),
-        url: `api/media/${row.mediaCode}`,
+        url: `/api/media/${row.mediaCode}`,
+        storageUrl: row.storageUrl,
         createdAt: row.createdAt,
     };
 };
 
 /**
- * Retrieves a media file and its binary data by any supported identifier:
+ * Retrieves a media file metadata by any supported identifier:
  * - Opaque mediaCode: "med_..."
  * - Encrypted token: "med_enc_..."
  * - UUID token: "5f873dbd-..."
@@ -86,7 +123,9 @@ export const getMediaByIdentifier = async (identifier) => {
             const res = await pool.query(
                 `SELECT media_id AS "mediaId", media_code AS "mediaCode", uuid_token AS "uuidToken",
                         file_name AS "fileName", mime_type AS "mimeType", file_size AS "fileSize",
-                        file_data AS "fileData", created_at AS "createdAt", updated_at AS "updatedAt"
+                        file_data AS "fileData", storage_bucket AS "storageBucket",
+                        storage_path AS "storagePath", storage_url AS "storageUrl",
+                        created_at AS "createdAt", updated_at AS "updatedAt"
                  FROM media_files WHERE media_id = $1`,
                 [decryptedId]
             );
@@ -99,7 +138,9 @@ export const getMediaByIdentifier = async (identifier) => {
         const res = await pool.query(
             `SELECT media_id AS "mediaId", media_code AS "mediaCode", uuid_token AS "uuidToken",
                     file_name AS "fileName", mime_type AS "mimeType", file_size AS "fileSize",
-                    file_data AS "fileData", created_at AS "createdAt", updated_at AS "updatedAt"
+                    file_data AS "fileData", storage_bucket AS "storageBucket",
+                    storage_path AS "storagePath", storage_url AS "storageUrl",
+                    created_at AS "createdAt", updated_at AS "updatedAt"
              FROM media_files WHERE media_code = $1`,
             [raw]
         );
@@ -111,7 +152,9 @@ export const getMediaByIdentifier = async (identifier) => {
         const res = await pool.query(
             `SELECT media_id AS "mediaId", media_code AS "mediaCode", uuid_token AS "uuidToken",
                     file_name AS "fileName", mime_type AS "mimeType", file_size AS "fileSize",
-                    file_data AS "fileData", created_at AS "createdAt", updated_at AS "updatedAt"
+                    file_data AS "fileData", storage_bucket AS "storageBucket",
+                    storage_path AS "storagePath", storage_url AS "storageUrl",
+                    created_at AS "createdAt", updated_at AS "updatedAt"
              FROM media_files WHERE uuid_token = $1::uuid`,
             [raw]
         );
@@ -123,7 +166,9 @@ export const getMediaByIdentifier = async (identifier) => {
         const res = await pool.query(
             `SELECT media_id AS "mediaId", media_code AS "mediaCode", uuid_token AS "uuidToken",
                     file_name AS "fileName", mime_type AS "mimeType", file_size AS "fileSize",
-                    file_data AS "fileData", created_at AS "createdAt", updated_at AS "updatedAt"
+                    file_data AS "fileData", storage_bucket AS "storageBucket",
+                    storage_path AS "storagePath", storage_url AS "storageUrl",
+                    created_at AS "createdAt", updated_at AS "updatedAt"
              FROM media_files WHERE media_id = $1`,
             [Number(raw)]
         );
@@ -134,7 +179,7 @@ export const getMediaByIdentifier = async (identifier) => {
 };
 
 /**
- * Resolves any media identifier into a valid { mediaId (numeric), mediaCode, url }.
+ * Resolves any media identifier into a valid { numericId, mediaCode, url, storageUrl }.
  * Used when updating foreign keys in other models.
  */
 export const resolveMediaReference = async (identifier) => {
@@ -144,6 +189,7 @@ export const resolveMediaReference = async (identifier) => {
     return {
         numericId: Number(media.mediaId),
         mediaCode: media.mediaCode,
-        url: `api/media/${media.mediaCode}`,
+        url: `/api/media/${media.mediaCode}`,
+        storageUrl: media.storageUrl || null,
     };
 };
