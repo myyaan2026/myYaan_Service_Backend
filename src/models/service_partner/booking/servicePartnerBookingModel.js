@@ -1,5 +1,5 @@
 import pool from "../../../config/db.js";
-import { sendFcmNotificationToUser } from "../../../utils/fcmNotification.js";
+import { sendFcmNotificationToUser, sendFcmNotificationToPartner } from "../../../utils/fcmNotification.js";
 import { creditPartnerWallet, debitPartnerWallet } from "../wallet/servicePartnerWalletModel.js";
 import { createDynamicUpiQrCode } from "../../../utils/razorpay.js";
 
@@ -445,6 +445,7 @@ export const finishBookingService = async ({
 
     let finalPaymentStatus = booking.payment_status;
     let finalPaymentMode = booking.payment_mode;
+    let finalBookingStatus = "IN_PROGRESS";
 
     const isCashMode = isCashCollected === true || String(paymentMode).toUpperCase() === "CASH";
     let qrCode = null;
@@ -455,11 +456,13 @@ export const finishBookingService = async ({
         await client.query("BEGIN");
 
         if (isCashMode && newDueAmount > 0) {
+            // Cash collected by partner at center
             const cashCollectedAmount = newDueAmount;
             paidAmount = Number((paidAmount + cashCollectedAmount).toFixed(2));
             newDueAmount = 0.00;
-            finalPaymentStatus = "CASH_COLLECTED";
-            finalPaymentMode = paidAmount > cashCollectedAmount ? "SPLIT" : "CASH";
+            finalPaymentStatus = "PAID";
+            finalPaymentMode = (paidAmount - cashCollectedAmount) > 0 ? "SPLIT" : "CASH";
+            finalBookingStatus = "COMPLETED";
 
             // Record cash payment entry
             await client.query(
@@ -474,26 +477,33 @@ export const finishBookingService = async ({
                 ]
             );
         } else if (newDueAmount <= 0) {
+            // User already paid full amount previously (e.g. at booking time)
             finalPaymentStatus = "PAID";
+            finalBookingStatus = "COMPLETED";
         } else {
+            // Online mode: payment still due from customer
             finalPaymentStatus = paidAmount > 0 ? "PARTIALLY_PAID" : "PENDING";
             finalPaymentMode = "ONLINE";
+            finalBookingStatus = "IN_PROGRESS"; // Awaiting customer payment via QR/online
         }
+
+        const completedAt = finalBookingStatus === "COMPLETED" ? new Date() : null;
 
         await client.query(
             `UPDATE service_bookings
-             SET booking_status = 'COMPLETED',
-                 extra_amount = $1,
-                 extra_amount_reason = $2,
-                 final_amount = $3,
-                 paid_amount = $4,
-                 due_amount = $5,
-                 payment_status = $6,
-                 payment_mode = $7,
-                 service_completed_at = CURRENT_TIMESTAMP,
+             SET booking_status = $1,
+                 extra_amount = $2,
+                 extra_amount_reason = $3,
+                 final_amount = $4,
+                 paid_amount = $5,
+                 due_amount = $6,
+                 payment_status = $7,
+                 payment_mode = $8,
+                 service_completed_at = COALESCE(service_completed_at, $9),
                  updated_at = CURRENT_TIMESTAMP
-             WHERE booking_id = $8`,
+             WHERE booking_id = $10`,
             [
+                finalBookingStatus,
                 numExtra,
                 extraAmountReason ? String(extraAmountReason).trim() : null,
                 newTotalAmount,
@@ -501,12 +511,13 @@ export const finishBookingService = async ({
                 newDueAmount,
                 finalPaymentStatus,
                 finalPaymentMode,
+                completedAt,
                 bookingId,
             ]
         );
 
-        // Synchronize wallet settlement if payment is completed (or cash settled)
-        if (newDueAmount === 0 || isCashMode) {
+        // Synchronize wallet settlement if service is completed
+        if (finalBookingStatus === "COMPLETED") {
             walletSyncResult = await syncBookingWalletSettlement({
                 client,
                 serviceCenterId,
@@ -523,7 +534,7 @@ export const finishBookingService = async ({
     }
 
     // If online mode with pending due, generate Dynamic UPI QR Code for instant scanning
-    if (!isCashMode && newDueAmount > 0) {
+    if (finalBookingStatus !== "COMPLETED" && newDueAmount > 0) {
         try {
             qrCode = await createDynamicUpiQrCode({
                 bookingId,
@@ -539,23 +550,26 @@ export const finishBookingService = async ({
     // Dispatch FCM Push Notification to Customer
     let notificationResult = null;
     try {
-        const title = newDueAmount > 0
-            ? `Service Completed - Payment Due: ₹${newDueAmount.toFixed(2)}`
-            : "Service Completed";
+        const title = finalBookingStatus === "COMPLETED"
+            ? "Service Completed 🏁"
+            : `Service Ready - Payment Due: ₹${newDueAmount.toFixed(2)}`;
 
         const reasonNote = extraAmountReason ? ` (${extraAmountReason})` : "";
-        const body = newDueAmount > 0
-            ? `Your vehicle service (${booking.booking_number}) is completed. Extra amount ₹${numExtra.toFixed(2)}${reasonNote} was added. Total remaining due: ₹${newDueAmount.toFixed(2)}. Please complete payment via UPI QR or App.`
-            : `Your vehicle service (${booking.booking_number}) has been completed by ${booking.service_center_name}. Thank you!`;
+        const body = finalBookingStatus === "COMPLETED"
+            ? (numExtra > 0
+                ? `Your vehicle service (${booking.booking_number}) has been completed by ${booking.service_center_name}. Total amount ₹${newTotalAmount.toFixed(2)} paid in full.`
+                : `Your vehicle service (${booking.booking_number}) has been completed by ${booking.service_center_name}. Thank you!`)
+            : `Your vehicle service (${booking.booking_number}) is ready! Extra amount ₹${numExtra.toFixed(2)}${reasonNote} was added. Remaining due: ₹${newDueAmount.toFixed(2)}. Please scan QR code at center or pay in app.`;
 
         notificationResult = await sendFcmNotificationToUser({
             userId: booking.user_id,
             title,
             body,
             data: {
-                type: "SERVICE_COMPLETED",
+                type: finalBookingStatus === "COMPLETED" ? "SERVICE_COMPLETED" : "PAYMENT_REQUEST",
                 bookingId: String(bookingId),
                 bookingNumber: booking.booking_number,
+                bookingStatus: finalBookingStatus,
                 extraAmount: numExtra.toFixed(2),
                 totalAmount: newTotalAmount.toFixed(2),
                 paidAmount: paidAmount.toFixed(2),
@@ -592,7 +606,8 @@ export const finishBookingService = async ({
 
 /**
  * Record a payment on a booking (CASH collected or ONLINE payment via QR/gateway).
- * Automatically updates partner's wallet with commission transparency.
+ * Automatically marks service COMPLETED when due amount reaches 0, credits/settles wallet,
+ * and sends real-time push notifications to both Partner and Customer.
  */
 export const recordBookingPayment = async ({
     serviceCenterId,
@@ -631,12 +646,22 @@ export const recordBookingPayment = async ({
     }
 
     const mode = String(paymentMode).toUpperCase() === "ONLINE" ? "ONLINE" : "CASH";
-    const newPaidAmount = Number((Number(booking.paid_amount || 0) + payAmount).toFixed(2));
+    const prevPaid = Number(booking.paid_amount || 0);
+    const newPaidAmount = Number((prevPaid + payAmount).toFixed(2));
     const newDueAmount = Math.max(0, Number((currentDue - payAmount).toFixed(2)));
 
     let paymentStatus = booking.payment_status;
+    let bookingStatus = booking.booking_status;
+    let finalPaymentMode = booking.payment_mode;
+
     if (newDueAmount === 0) {
-        paymentStatus = mode === "CASH" ? "CASH_COLLECTED" : "PAID";
+        paymentStatus = "PAID";
+        bookingStatus = "COMPLETED"; // When customer finishes payment, service is completed!
+        if (booking.payment_mode && booking.payment_mode !== mode) {
+            finalPaymentMode = "SPLIT";
+        } else {
+            finalPaymentMode = mode;
+        }
     } else {
         paymentStatus = "PARTIALLY_PAID";
     }
@@ -661,15 +686,20 @@ export const recordBookingPayment = async ({
             ]
         );
 
+        const completedAt = bookingStatus === "COMPLETED" ? new Date() : null;
+
         // Update service_bookings
         await client.query(
             `UPDATE service_bookings
              SET paid_amount = $1,
                  due_amount = $2,
                  payment_status = $3,
+                 booking_status = $4,
+                 payment_mode = $5,
+                 service_completed_at = COALESCE(service_completed_at, $6),
                  updated_at = CURRENT_TIMESTAMP
-             WHERE booking_id = $4`,
-            [newPaidAmount, newDueAmount, paymentStatus, bookingId]
+             WHERE booking_id = $7`,
+            [newPaidAmount, newDueAmount, paymentStatus, bookingStatus, finalPaymentMode, completedAt, bookingId]
         );
 
         // Synchronize wallet ledger
@@ -687,8 +717,50 @@ export const recordBookingPayment = async ({
         client.release();
     }
 
+    // When payment completes full due amount, dispatch real-time notifications to Partner and Customer
+    if (newDueAmount === 0) {
+        try {
+            await sendFcmNotificationToPartner({
+                serviceCenterId,
+                title: "Payment Received - Service Completed! 🏁",
+                body: `₹${payAmount.toFixed(2)} (${mode}) received for booking #${booking.booking_number}. Service is now marked COMPLETED.`,
+                data: {
+                    type: "SERVICE_COMPLETED",
+                    bookingId: String(bookingId),
+                    bookingNumber: booking.booking_number,
+                    paymentStatus: "PAID",
+                    bookingStatus: "COMPLETED",
+                    paidAmount: newPaidAmount.toFixed(2),
+                    dueAmount: "0.00",
+                },
+            });
+        } catch (notifErr) {
+            console.error("[FCM Partner Notification Error]:", notifErr);
+        }
+
+        try {
+            await sendFcmNotificationToUser({
+                userId: booking.user_id,
+                title: "Payment Successful - Service Completed! 🏁",
+                body: `Payment of ₹${payAmount.toFixed(2)} received for booking #${booking.booking_number}. Your vehicle service has been completed by ${booking.service_center_name}. Thank you!`,
+                data: {
+                    type: "SERVICE_COMPLETED",
+                    bookingId: String(bookingId),
+                    bookingNumber: booking.booking_number,
+                    paymentStatus: "PAID",
+                    bookingStatus: "COMPLETED",
+                    paidAmount: newPaidAmount.toFixed(2),
+                    dueAmount: "0.00",
+                },
+            });
+        } catch (notifErr) {
+            console.error("[FCM Customer Notification Error]:", notifErr);
+        }
+    }
+
     const updatedBooking = await getPartnerBookingDetails({ serviceCenterId, bookingId });
     return {
+        ...updatedBooking,
         booking: updatedBooking,
         walletSettlement: walletSyncResult,
     };
@@ -705,7 +777,8 @@ export const getBookingQrPaymentStatus = async ({ serviceCenterId, bookingId }) 
         throw error;
     }
 
-    const isPaid = Number(booking.pricing?.dueAmount || 0) === 0 ||
+    const dueAmount = Number(booking.pricing?.dueAmount || 0);
+    const isPaid = dueAmount === 0 ||
                    booking.paymentStatus === "PAID" ||
                    booking.paymentStatus === "CASH_COLLECTED";
 
@@ -713,10 +786,12 @@ export const getBookingQrPaymentStatus = async ({ serviceCenterId, bookingId }) 
         bookingId,
         bookingNumber: booking.bookingNumber,
         isPaid,
+        serviceStatus: booking.bookingStatus,
         paymentStatus: booking.paymentStatus,
         paymentMode: booking.paymentMode,
         paidAmount: Number(booking.pricing?.paidAmount || 0),
-        dueAmount: Number(booking.pricing?.dueAmount || 0),
+        dueAmount,
         finalAmount: Number(booking.pricing?.finalAmount || 0),
+        message: isPaid ? "Payment received. Service is completed!" : "Waiting for customer payment...",
     };
 };

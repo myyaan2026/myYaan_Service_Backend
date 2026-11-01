@@ -131,3 +131,37 @@ export const sendFcmNotificationToUser = async ({ userId, title, body, data = {}
         };
     }
 };
+
+/**
+ * Sends push notification to a service partner's active registered devices.
+ * 
+ * @param {Object} options
+ * @param {number|string} options.serviceCenterId
+ * @param {string} options.title
+ * @param {string} options.body
+ * @param {Object} options.data
+ * @returns {Promise<Object>}
+ */
+export const sendFcmNotificationToPartner = async ({ serviceCenterId, title, body, data = {} }) => {
+    if (!serviceCenterId) return { success: false, message: "serviceCenterId is required" };
+    try {
+        const scRes = await pool.query(
+            "SELECT user_id FROM service_centers WHERE service_center_id = $1",
+            [serviceCenterId]
+        );
+        if (!scRes.rowCount) {
+            return { success: false, message: `Service center #${serviceCenterId} not found` };
+        }
+        const partnerUserId = scRes.rows[0].user_id;
+        return await sendFcmNotificationToUser({
+            userId: partnerUserId,
+            title,
+            body,
+            data,
+        });
+    } catch (err) {
+        console.error(`[FCM Error] Failed sending push notification to partner center ${serviceCenterId}:`, err);
+        return { success: false, error: err.message };
+    }
+};
+

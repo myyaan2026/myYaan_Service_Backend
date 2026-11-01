@@ -67,3 +67,71 @@ export const handleRazorpayWebhook = async (req, res, next) => {
     }
 };
 
+/**
+ * POST /api/payments/bookings/:bookingId/pay
+ * In-app payment endpoint for customers to pay pending booking due amounts online.
+ * Automatically marks service COMPLETED when paid, credits partner wallet, and notifies partner.
+ */
+export const payBookingDueAmount = async (req, res, next) => {
+    try {
+        const bookingId = Number(req.params.bookingId);
+        if (!bookingId || bookingId <= 0) {
+            return res.status(400).json({ status: "error", message: "Invalid bookingId" });
+        }
+
+        const bRes = await pool.query(
+            `SELECT booking_id, service_center_id, due_amount, paid_amount, final_amount,
+                    payment_status, booking_status
+             FROM service_bookings
+             WHERE booking_id = $1`,
+            [bookingId]
+        );
+
+        if (!bRes.rowCount) {
+            return res.status(404).json({ status: "error", message: "Booking not found" });
+        }
+
+        const booking = bRes.rows[0];
+        const dueAmount = Number(booking.due_amount || 0);
+
+        if (dueAmount <= 0) {
+            return res.status(400).json({
+                status: "error",
+                message: "This booking has no pending due amount",
+                data: {
+                    bookingId,
+                    dueAmount: 0,
+                    paymentStatus: booking.payment_status,
+                    bookingStatus: booking.booking_status,
+                },
+            });
+        }
+
+        const payAmount = req.body?.amount ? Number(req.body.amount) : dueAmount;
+        if (payAmount <= 0 || payAmount > dueAmount) {
+            return res.status(400).json({
+                status: "error",
+                message: `Payment amount (₹${payAmount}) must be between 1 and remaining due ₹${dueAmount}`,
+            });
+        }
+
+        const transactionReference = req.body?.transactionReference || `PAY_${Date.now()}`;
+
+        const result = await recordBookingPayment({
+            serviceCenterId: booking.service_center_id,
+            bookingId,
+            amount: payAmount,
+            paymentMode: "ONLINE",
+            transactionReference,
+        });
+
+        return res.status(200).json({
+            status: "success",
+            message: "Payment processed successfully",
+            data: result,
+        });
+    } catch (error) {
+        return next(error);
+    }
+};
+

@@ -108,6 +108,8 @@ async function runTests() {
         // --- TEST 8: Start Service ---
         console.log("\n--- TEST 8: POST /api/service-partners/bookings/" + testBookingId + "/start ---");
         // Reset booking to CONFIRMED for fresh test
+        await pool.query("DELETE FROM partner_wallet_transactions WHERE booking_id = $1", [testBookingId]);
+        await pool.query("DELETE FROM booking_payments WHERE booking_id = $1", [testBookingId]);
         await pool.query(
             `UPDATE service_bookings
              SET booking_status = 'CONFIRMED', service_started_at = NULL, service_completed_at = NULL,
