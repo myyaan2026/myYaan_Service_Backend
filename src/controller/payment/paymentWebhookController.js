@@ -26,6 +26,7 @@ export const handleRazorpayWebhook = async (req, res, next) => {
         let bookingId = null;
         let amount = null;
         let paymentId = null;
+        let paymentMethod = null;
 
         if (event === "qr_code.credited") {
             const qrEntity = req.body.payload?.qr_code?.entity;
@@ -33,11 +34,13 @@ export const handleRazorpayWebhook = async (req, res, next) => {
             bookingId = qrEntity?.notes?.bookingId || paymentEntity?.notes?.bookingId;
             amount = paymentEntity?.amount ? paymentEntity.amount / 100 : null;
             paymentId = paymentEntity?.id;
+            paymentMethod = paymentEntity?.method || "UPI";
         } else if (event === "payment.captured") {
             const paymentEntity = req.body.payload?.payment?.entity;
             bookingId = paymentEntity?.notes?.bookingId;
             amount = paymentEntity?.amount ? paymentEntity.amount / 100 : null;
             paymentId = paymentEntity?.id;
+            paymentMethod = paymentEntity?.method || "CARD";
         }
 
         if (bookingId && amount && Number(amount) > 0) {
@@ -54,9 +57,10 @@ export const handleRazorpayWebhook = async (req, res, next) => {
                     bookingId: Number(bookingId),
                     amount: Number(amount),
                     paymentMode: "ONLINE",
+                    paymentMethod: String(paymentMethod || "ONLINE").toUpperCase(),
                     transactionReference: paymentId || `RZP_${Date.now()}`,
                 });
-                console.log(`[Razorpay Webhook] Successfully recorded online payment of ₹${amount} for booking #${bookingId}`);
+                console.log(`[Razorpay Webhook] Successfully recorded online payment of ₹${amount} (${paymentMethod}) for booking #${bookingId}`);
             }
         }
 
@@ -115,13 +119,15 @@ export const payBookingDueAmount = async (req, res, next) => {
             });
         }
 
-        const transactionReference = req.body?.transactionReference || `PAY_${Date.now()}`;
+        const transactionReference = req.body?.transactionReference || `APP_PAY_${Date.now()}`;
+        const paymentMethod = req.body?.paymentMethod || "UPI";
 
         const result = await recordBookingPayment({
             serviceCenterId: booking.service_center_id,
             bookingId,
             amount: payAmount,
             paymentMode: "ONLINE",
+            paymentMethod: String(paymentMethod).toUpperCase(),
             transactionReference,
         });
 

@@ -91,6 +91,39 @@ export const getPartnerWalletDetails = async ({ serviceCenterId }) => {
 
     const balanceNum = Number(wallet.balance);
 
+    // Calculate detailed earnings breakdown from wallet transactions and cash payments
+    const breakdownRes = await pool.query(
+        `SELECT
+            COALESCE(SUM(CASE WHEN transaction_type = 'CREDIT' THEN amount ELSE 0 END), 0)::numeric AS total_credited,
+            COALESCE(SUM(CASE WHEN transaction_type = 'DEBIT' AND tag = 'PLATFORM_COMMISSION' THEN amount ELSE 0 END), 0)::numeric AS total_commission_debited,
+            COALESCE(SUM(CASE WHEN transaction_type = 'DEBIT' AND tag = 'MIDNIGHT_SETTLEMENT' THEN amount ELSE 0 END), 0)::numeric AS total_settled_to_bank
+         FROM partner_wallet_transactions
+         WHERE service_center_id = $1`,
+        [serviceCenterId]
+    );
+
+    const cashRes = await pool.query(
+        `SELECT COALESCE(SUM(bp.amount), 0)::numeric AS total_cash_collected
+         FROM booking_payments bp
+         JOIN service_bookings sb ON sb.booking_id = bp.booking_id
+         WHERE sb.service_center_id = $1 AND bp.gateway = 'CASH' AND bp.status = 'PAID'`,
+        [serviceCenterId]
+    );
+
+    const totalCredited = Number(breakdownRes.rows[0]?.total_credited || 0);
+    const totalCommissionDebited = Number(breakdownRes.rows[0]?.total_commission_debited || 0);
+    const totalSettledToBank = Number(breakdownRes.rows[0]?.total_settled_to_bank || 0);
+    const totalCashCollected = Number(cashRes.rows[0]?.total_cash_collected || 0);
+
+    const earningsBreakdown = {
+        totalOnlineEarningsCredited: totalCredited,
+        totalCashCollectedInHand: totalCashCollected,
+        totalPlatformCommissionDeducted: totalCommissionDebited,
+        totalSettledToBank,
+        currentWalletBalance: balanceNum,
+        netPartnerEarnings: Number((totalCredited + totalCashCollected - totalCommissionDebited).toFixed(2)),
+    };
+
     return {
         walletId: Number(wallet.walletId),
         balance: balanceNum,
@@ -98,6 +131,7 @@ export const getPartnerWalletDetails = async ({ serviceCenterId }) => {
         negativeDueAmount: balanceNum < 0 ? Math.abs(balanceNum) : 0,
         totalEarned: Number(wallet.totalEarned),
         totalSettled: Number(wallet.totalSettled),
+        earningsBreakdown,
         bankDetails: bankInfo,
         lastSettlement: lastSettlementResult.rowCount ? {
             ...lastSettlementResult.rows[0],
