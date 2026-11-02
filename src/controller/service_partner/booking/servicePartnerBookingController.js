@@ -196,7 +196,12 @@ export const recordPayment = async (req, res, next) => {
         return sendResponse(res, 400, "bookingId must be a positive integer");
     }
 
-    const { amount, paymentMode = "CASH", transactionReference = null } = req.body;
+    const {
+        amount,
+        paymentMode = "CASH",
+        paymentMethod = null,
+        transactionReference = null,
+    } = req.body;
     if (!amount || Number(amount) <= 0) {
         return sendResponse(res, 400, "amount must be greater than zero");
     }
@@ -212,6 +217,7 @@ export const recordPayment = async (req, res, next) => {
             bookingId,
             amount: Number(amount),
             paymentMode,
+            paymentMethod,
             transactionReference,
         });
 

@@ -91,8 +91,12 @@ export const formatBookingRow = (row) => ({
         extraAmount: Number(row.extra_amount || 0),
         extraAmountReason: row.extra_amount_reason || null,
         totalAmount: Number(row.final_amount || 0),
-        paidAmount: Number(row.paid_amount || 0),
-        dueAmount: Number(row.due_amount || 0),
+        paidAmount: Number(row.paid_amount || 0) > 0
+            ? Number(row.paid_amount)
+            : (row.payment_status === "PAID" ? Number(row.final_amount || 0) : 0),
+        dueAmount: row.payment_status === "PAID" && Number(row.extra_amount || 0) === 0
+            ? 0
+            : Number(row.due_amount || 0),
     },
     timing: {
         serviceStartedAt: row.service_started_at || null,
@@ -229,14 +233,17 @@ export const getPartnerBookingDetails = async ({ serviceCenterId, bookingId }) =
 
     const formatted = formatBookingRow(result.rows[0]);
 
-    // Fetch payments history for this booking
+    // Fetch detailed payment transactions history for this booking
     const paymentsResult = await pool.query(
         `SELECT payment_id AS "paymentId",
+                razorpay_payment_id AS "razorpayPaymentId",
+                razorpay_order_id AS "razorpayOrderId",
+                gateway,
                 amount,
                 currency,
                 status,
-                gateway,
-                payment_method AS "paymentMethod",
+                payment_method AS "rawPaymentMethod",
+                notes,
                 created_at AS "createdAt"
          FROM booking_payments
          WHERE booking_id = $1
@@ -244,12 +251,79 @@ export const getPartnerBookingDetails = async ({ serviceCenterId, bookingId }) =
         [bookingId]
     );
 
+    let totalPaidOnline = 0;
+    let totalPaidCash = 0;
+
+    const formattedPaymentHistory = paymentsResult.rows.map((p) => {
+        const amt = Number(p.amount || 0);
+        const isCash = String(p.gateway).toUpperCase() === "CASH" ||
+                       String(p.rawPaymentMethod).toUpperCase() === "CASH";
+        const paymentMode = isCash ? "CASH" : "ONLINE";
+
+        if (p.status === "PAID") {
+            if (isCash) totalPaidCash += amt;
+            else totalPaidOnline += amt;
+        }
+
+        // Clean company standard payment method: UPI, CARD, NETBANKING, WALLET, CASH
+        let paymentMethod = "OTHER";
+        const raw = String(p.rawPaymentMethod || "").toLowerCase();
+        if (isCash) paymentMethod = "CASH";
+        else if (raw.includes("upi")) paymentMethod = "UPI";
+        else if (raw.includes("card") || raw.includes("debit") || raw.includes("credit")) paymentMethod = "CARD";
+        else if (raw.includes("netbanking") || raw.includes("nb")) paymentMethod = "NETBANKING";
+        else if (raw.includes("wallet")) paymentMethod = "WALLET";
+        else if (raw) paymentMethod = raw.toUpperCase();
+        else paymentMethod = isCash ? "CASH" : "ONLINE";
+
+        // Payment transaction reference / ID
+        const paymentTxnId = p.razorpayPaymentId ||
+                             p.notes?.transactionReference ||
+                             p.notes?.paymentId ||
+                             (isCash ? `CASH_${p.paymentId}` : `TXN_${p.paymentId}`);
+
+        return {
+            paymentId: Number(p.paymentId),
+            paymentTxnId,
+            razorpayPaymentId: p.razorpayPaymentId || null,
+            razorpayOrderId: p.razorpayOrderId || null,
+            amount: amt,
+            currency: p.currency || "INR",
+            status: p.status,
+            gateway: p.gateway || (isCash ? "CASH" : "ONLINE"),
+            paymentMode, // ONLINE or CASH
+            paymentMethod, // CARD, UPI, NETBANKING, CASH, WALLET
+            notes: p.notes || null,
+            createdAt: p.createdAt,
+        };
+    });
+
+    const paymentSummary = {
+        paymentStatus: formatted.paymentStatus,
+        paymentMode: formatted.paymentMode, // ONLINE, CASH, or SPLIT
+        totalAmount: formatted.pricing.totalAmount,
+        paidAmount: formatted.pricing.paidAmount,
+        dueAmount: formatted.pricing.dueAmount,
+        paidOnline: Number(totalPaidOnline.toFixed(2)),
+        paidCash: Number(totalPaidCash.toFixed(2)),
+        paymentsCount: formattedPaymentHistory.length,
+        primaryPaymentMethod: formattedPaymentHistory.length > 1
+            ? (formatted.paymentMode === "SPLIT"
+                ? `SPLIT (${formattedPaymentHistory.map(p => p.paymentMethod).filter((v, i, a) => a.indexOf(v) === i).join(" + ")})`
+                : formattedPaymentHistory.map(p => p.paymentMethod).filter((v, i, a) => a.indexOf(v) === i).join(", "))
+            : (formattedPaymentHistory[0]?.paymentMethod || formatted.paymentMode),
+        latestPaymentTxnId: formattedPaymentHistory[formattedPaymentHistory.length - 1]?.paymentTxnId || null,
+    };
+
     return {
         ...formatted,
-        paymentHistory: paymentsResult.rows.map(p => ({
-            ...p,
-            amount: Number(p.amount),
-        })),
+        pricing: {
+            ...formatted.pricing,
+            paidOnline: Number(totalPaidOnline.toFixed(2)),
+            paidCash: Number(totalPaidCash.toFixed(2)),
+        },
+        paymentSummary,
+        paymentHistory: formattedPaymentHistory,
     };
 };
 
@@ -455,6 +529,22 @@ export const finishBookingService = async ({
     try {
         await client.query("BEGIN");
 
+        // Resolve actual paid amount from verified booking_payments or prepaid booking
+        const paidPaymentsRes = await client.query(
+            `SELECT COALESCE(SUM(amount), 0)::numeric AS total_paid
+             FROM booking_payments
+             WHERE booking_id = $1 AND status = 'PAID'`,
+            [bookingId]
+        );
+        const totalPaidFromPayments = Number(paidPaymentsRes.rows[0]?.total_paid || 0);
+
+        const alreadyPrepaid = (booking.payment_status === "PAID" || booking.payment_mode === "PAY_NOW")
+            ? Number(booking.final_amount || 0)
+            : 0;
+
+        paidAmount = Math.max(paidAmount, totalPaidFromPayments, alreadyPrepaid);
+        newDueAmount = Math.max(0, Number((newTotalAmount - paidAmount).toFixed(2)));
+
         if (isCashMode && newDueAmount > 0) {
             // Cash collected by partner at center
             const cashCollectedAmount = newDueAmount;
@@ -464,6 +554,7 @@ export const finishBookingService = async ({
             finalPaymentMode = (paidAmount - cashCollectedAmount) > 0 ? "SPLIT" : "CASH";
             finalBookingStatus = "COMPLETED";
 
+            const cashTxnId = `CASH_${booking.booking_number}_${Date.now()}`;
             // Record cash payment entry
             await client.query(
                 `INSERT INTO booking_payments
@@ -473,7 +564,14 @@ export const finishBookingService = async ({
                     bookingId,
                     booking.user_id,
                     cashCollectedAmount,
-                    JSON.stringify({ note: "Cash collected upon service completion", bookingNumber: booking.booking_number }),
+                    JSON.stringify({
+                        note: "Cash collected upon service completion",
+                        paymentMode: "CASH",
+                        paymentMethod: "CASH",
+                        transactionReference: cashTxnId,
+                        bookingNumber: booking.booking_number,
+                        collectedAt: new Date().toISOString(),
+                    }),
                 ]
             );
         } else if (newDueAmount <= 0) {
@@ -614,6 +712,7 @@ export const recordBookingPayment = async ({
     bookingId,
     amount,
     paymentMode = "CASH",
+    paymentMethod = null,
     transactionReference = null,
 }) => {
     const bookingCheck = await pool.query(
@@ -646,9 +745,26 @@ export const recordBookingPayment = async ({
     }
 
     const mode = String(paymentMode).toUpperCase() === "ONLINE" ? "ONLINE" : "CASH";
+    const isOnline = mode === "ONLINE";
     const prevPaid = Number(booking.paid_amount || 0);
     const newPaidAmount = Number((prevPaid + payAmount).toFixed(2));
     const newDueAmount = Math.max(0, Number((currentDue - payAmount).toFixed(2)));
+
+    // Clean uppercase payment method: UPI, CARD, NETBANKING, WALLET, CASH
+    let normalizedMethod = isOnline ? "UPI" : "CASH";
+    if (paymentMethod) {
+        const m = String(paymentMethod).toUpperCase();
+        if (m.includes("CARD") || m.includes("DEBIT") || m.includes("CREDIT")) normalizedMethod = "CARD";
+        else if (m.includes("UPI")) normalizedMethod = "UPI";
+        else if (m.includes("NETBANKING") || m.includes("NB")) normalizedMethod = "NETBANKING";
+        else if (m.includes("WALLET")) normalizedMethod = "WALLET";
+        else if (m.includes("CASH")) normalizedMethod = "CASH";
+        else normalizedMethod = m;
+    }
+
+    const rzpPaymentId = (isOnline && transactionReference && String(transactionReference).startsWith("pay_"))
+        ? String(transactionReference).trim()
+        : null;
 
     let paymentStatus = booking.payment_status;
     let bookingStatus = booking.booking_status;
@@ -674,15 +790,22 @@ export const recordBookingPayment = async ({
         // Record in booking_payments
         await client.query(
             `INSERT INTO booking_payments
-                (booking_id, user_id, gateway, amount, currency, status, payment_method, notes)
-             VALUES ($1, $2, $3, $4, 'INR', 'PAID', $5, $6)`,
+                (booking_id, user_id, gateway, razorpay_payment_id, amount, currency, status, payment_method, notes)
+             VALUES ($1, $2, $3, $4, $5, 'INR', 'PAID', $6, $7)`,
             [
                 bookingId,
                 booking.user_id,
-                mode === "ONLINE" ? "ONLINE_GATEWAY" : "CASH",
+                isOnline ? "RAZORPAY" : "CASH",
+                rzpPaymentId,
                 payAmount,
-                mode,
-                JSON.stringify({ transactionReference, bookingNumber: booking.booking_number }),
+                normalizedMethod,
+                JSON.stringify({
+                    transactionReference,
+                    paymentMode: mode,
+                    paymentMethod: normalizedMethod,
+                    bookingNumber: booking.booking_number,
+                    paidAt: new Date().toISOString(),
+                }),
             ]
         );
 
@@ -719,17 +842,21 @@ export const recordBookingPayment = async ({
 
     // When payment completes full due amount, dispatch real-time notifications to Partner and Customer
     if (newDueAmount === 0) {
+        const txnLabel = transactionReference ? ` (Txn: ${transactionReference})` : "";
         try {
             await sendFcmNotificationToPartner({
                 serviceCenterId,
                 title: "Payment Received - Service Completed! 🏁",
-                body: `₹${payAmount.toFixed(2)} (${mode}) received for booking #${booking.booking_number}. Service is now marked COMPLETED.`,
+                body: `₹${payAmount.toFixed(2)} received via ${mode} (${normalizedMethod})${txnLabel} for booking #${booking.booking_number}. Service is now marked COMPLETED.`,
                 data: {
                     type: "SERVICE_COMPLETED",
                     bookingId: String(bookingId),
                     bookingNumber: booking.booking_number,
                     paymentStatus: "PAID",
                     bookingStatus: "COMPLETED",
+                    paymentMode: finalPaymentMode,
+                    paymentMethod: normalizedMethod,
+                    paymentTxnId: transactionReference || "",
                     paidAmount: newPaidAmount.toFixed(2),
                     dueAmount: "0.00",
                 },
