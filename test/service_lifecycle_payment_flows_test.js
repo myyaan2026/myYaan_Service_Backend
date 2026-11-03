@@ -61,11 +61,11 @@ async function runLifecycleTests() {
         console.log("Due amount to pay:", finishData1.data?.booking?.pricing?.dueAmount);
         console.log("QR Code generated:", Boolean(finishData1.data?.qrCode?.imageUrl));
 
-        if (finishData1.data?.booking?.bookingStatus !== "IN_PROGRESS") {
-            throw new Error(`Expected bookingStatus IN_PROGRESS while payment is due, got ${finishData1.data?.booking?.bookingStatus}`);
+        if (finishData1.data?.booking?.bookingStatus !== "COMPLETED") {
+            throw new Error(`Expected bookingStatus COMPLETED while payment is due, got ${finishData1.data?.booking?.bookingStatus}`);
         }
-        if (finishData1.data?.booking?.pricing?.dueAmount !== 150) {
-            throw new Error(`Expected dueAmount 150, got ${finishData1.data?.booking?.pricing?.dueAmount}`);
+        if (finishData1.data?.booking?.pricing?.dueAmount !== 200) {
+            throw new Error(`Expected dueAmount 200, got ${finishData1.data?.booking?.pricing?.dueAmount}`);
         }
 
         // Partner polls QR payment status
@@ -76,13 +76,13 @@ async function runLifecycleTests() {
         console.log("Partner QR Status check before user pays:", qrStatusData1.data);
         if (qrStatusData1.data?.isPaid !== false) throw new Error("isPaid should be false before customer pays");
 
-        // Customer pays remaining ₹150 via in-app payment endpoint
-        console.log("Customer pays remaining ₹150 via POST /api/payments/bookings/6/pay...");
+        // Customer pays remaining ₹200 via in-app payment endpoint
+        console.log("Customer pays remaining ₹200 via POST /api/payments/bookings/6/pay...");
         const customerPayRes = await fetch(`${baseUrl}/payments/bookings/${testBookingId}/pay`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-                amount: 150,
+                amount: 200,
                 transactionReference: "UPI_CUSTOMER_APP_TEST_123",
             }),
         });

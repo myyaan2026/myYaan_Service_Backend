@@ -94,9 +94,9 @@ export const formatBookingRow = (row) => ({
         paidAmount: Number(row.paid_amount || 0) > 0
             ? Number(row.paid_amount)
             : (row.payment_status === "PAID" ? Number(row.final_amount || 0) : 0),
-        dueAmount: row.payment_status === "PAID" && Number(row.extra_amount || 0) === 0
+        dueAmount: row.payment_status === "PAID"
             ? 0
-            : Number(row.due_amount || 0),
+            : Number(row.due_amount !== null && row.due_amount !== undefined ? row.due_amount : row.final_amount),
     },
     timing: {
         serviceStartedAt: row.service_started_at || null,
@@ -397,9 +397,14 @@ export const syncBookingWalletSettlement = async ({
     const extraAmount = Number(b.extra_amount || 0);
     const commissionAmount = Number(b.commission_amount || 0);
     const discountAmount = Number(b.discount_amount || 0);
+    const paidAmount = Number(b.paid_amount || 0);
+    const dueAmount = Number(b.due_amount || 0);
+    const isFullyPaid = b.payment_status === "PAID" || dueAmount <= 0;
 
-    const grossAmount = Number((basePrice + deliveryCharge + extraAmount).toFixed(2));
-    const partnerTotalShare = Math.max(0, Number((grossAmount - commissionAmount).toFixed(2)));
+    // Service partner earned share is basePrice + deliveryCharge + extraAmount.
+    // Platform commission is added on top of partner pricing for the customer.
+    // Discounts / coupons are platform-sponsored promotions (waiving commission / subsidizing partner).
+    const partnerTotalShare = Number((basePrice + deliveryCharge + extraAmount).toFixed(2));
 
     // Total cash collected directly by partner
     const cashRes = await client.query(
@@ -409,6 +414,22 @@ export const syncBookingWalletSettlement = async ({
         [bookingId]
     );
     const cashCollected = Number(cashRes.rows[0].total_cash || 0);
+
+    // Verified online payments
+    const paidPaymentsRes = await client.query(
+        `SELECT COALESCE(SUM(amount), 0)::numeric AS total_paid
+         FROM booking_payments
+         WHERE booking_id = $1 AND status = 'PAID'`,
+        [bookingId]
+    );
+    const totalVerifiedPaid = Number(paidPaymentsRes.rows[0]?.total_paid || 0);
+    const actualTotalPaid = Math.max(paidAmount, totalVerifiedPaid, isFullyPaid ? Number(b.final_amount || 0) : 0);
+
+    // Target net wallet: if fully paid, partner gets (partnerTotalShare - cashCollected).
+    // If partial or unpaid, partner only receives wallet credit for online funds already paid.
+    const targetNetWallet = isFullyPaid
+        ? Number((partnerTotalShare - cashCollected).toFixed(2))
+        : Number(Math.min(partnerTotalShare - cashCollected, Math.max(0, actualTotalPaid - cashCollected)).toFixed(2));
 
     // Total already credited / debited to partner's wallet for this booking
     const walletRes = await client.query(
@@ -423,14 +444,13 @@ export const syncBookingWalletSettlement = async ({
     const prevCommissionDebited = Number(walletRes.rows[0].total_commission_debited || 0);
     const prevNetWallet = Number((prevCredited - prevCommissionDebited).toFixed(2));
 
-    const targetNetWallet = Number((partnerTotalShare - cashCollected).toFixed(2));
     const walletDelta = Number((targetNetWallet - prevNetWallet).toFixed(2));
 
     let tx = null;
     if (walletDelta > 0) {
         const desc = discountAmount > 0
-            ? `Service earning for booking #${b.booking_number} (Gross: ₹${grossAmount.toFixed(2)}, Platform Commission: ₹${commissionAmount.toFixed(2)}, Coupon Subsidy: ₹${discountAmount.toFixed(2)}, Net Credited: ₹${walletDelta.toFixed(2)})`
-            : `Service earning for booking #${b.booking_number} (Gross: ₹${grossAmount.toFixed(2)}, Platform Commission: ₹${commissionAmount.toFixed(2)}, Net Credited: ₹${walletDelta.toFixed(2)})`;
+            ? `Service earning for booking #${b.booking_number} (Partner share: ₹${partnerTotalShare.toFixed(2)}, Platform Commission: ₹${commissionAmount.toFixed(2)}, Coupon Subsidy: ₹${discountAmount.toFixed(2)}, Net Credited: ₹${walletDelta.toFixed(2)})`
+            : `Service earning for booking #${b.booking_number} (Partner share: ₹${partnerTotalShare.toFixed(2)}, Platform Commission: ₹${commissionAmount.toFixed(2)}, Net Credited: ₹${walletDelta.toFixed(2)})`;
 
         tx = await creditPartnerWallet({
             serviceCenterId,
@@ -456,10 +476,9 @@ export const syncBookingWalletSettlement = async ({
     }
 
     return {
-        grossAmount,
+        partnerTotalShare,
         commissionAmount,
         discountAmount,
-        partnerTotalShare,
         cashCollected,
         walletDelta,
         transaction: tx,
@@ -510,16 +529,17 @@ export const finishBookingService = async ({
     const commissionAmount = Number(booking.commission_amount || 0);
     let paidAmount = Number(booking.paid_amount || 0);
 
-    const grossServiceTotal = Number((basePrice + deliveryCharge + numExtra).toFixed(2));
-    const partnerTotalShare = Math.max(0, Number((grossServiceTotal - commissionAmount).toFixed(2)));
-
-    // Final total payable by customer = gross - discount (coupon)
-    const newTotalAmount = Number((grossServiceTotal - discountAmount).toFixed(2));
-    let newDueAmount = Math.max(0, Number((newTotalAmount - paidAmount).toFixed(2)));
+    // Customer gross total before platform coupon discount
+    const grossCustomerAmount = Number((basePrice + deliveryCharge + commissionAmount + numExtra).toFixed(2));
+    // Customer final payable amount after coupon discount
+    const newTotalAmount = Math.max(0, Number((grossCustomerAmount - discountAmount).toFixed(2)));
+    // Service partner's full earned share (platform subsidizes coupon; commission added on top for customer)
+    const partnerTotalShare = Number((basePrice + deliveryCharge + numExtra).toFixed(2));
 
     let finalPaymentStatus = booking.payment_status;
     let finalPaymentMode = booking.payment_mode;
-    let finalBookingStatus = "IN_PROGRESS";
+    // When service partner clicks finish, the physical service work is completed
+    const finalBookingStatus = "COMPLETED";
 
     const isCashMode = isCashCollected === true || String(paymentMode).toUpperCase() === "CASH";
     let qrCode = null;
@@ -538,12 +558,12 @@ export const finishBookingService = async ({
         );
         const totalPaidFromPayments = Number(paidPaymentsRes.rows[0]?.total_paid || 0);
 
-        const alreadyPrepaid = (booking.payment_status === "PAID" || booking.payment_mode === "PAY_NOW")
+        const alreadyPrepaid = (booking.payment_status === "PAID")
             ? Number(booking.final_amount || 0)
             : 0;
 
         paidAmount = Math.max(paidAmount, totalPaidFromPayments, alreadyPrepaid);
-        newDueAmount = Math.max(0, Number((newTotalAmount - paidAmount).toFixed(2)));
+        let newDueAmount = Math.max(0, Number((newTotalAmount - paidAmount).toFixed(2)));
 
         if (isCashMode && newDueAmount > 0) {
             // Cash collected by partner at center
@@ -552,7 +572,6 @@ export const finishBookingService = async ({
             newDueAmount = 0.00;
             finalPaymentStatus = "PAID";
             finalPaymentMode = (paidAmount - cashCollectedAmount) > 0 ? "SPLIT" : "CASH";
-            finalBookingStatus = "COMPLETED";
 
             const cashTxnId = `CASH_${booking.booking_number}_${Date.now()}`;
             // Record cash payment entry
@@ -577,15 +596,14 @@ export const finishBookingService = async ({
         } else if (newDueAmount <= 0) {
             // User already paid full amount previously (e.g. at booking time)
             finalPaymentStatus = "PAID";
-            finalBookingStatus = "COMPLETED";
+            finalPaymentMode = booking.payment_mode === "PAY_NOW" ? "ONLINE" : (booking.payment_mode || "ONLINE");
         } else {
-            // Online mode: payment still due from customer
+            // Online mode: physical service complete, payment due online from customer
             finalPaymentStatus = paidAmount > 0 ? "PARTIALLY_PAID" : "PENDING";
             finalPaymentMode = "ONLINE";
-            finalBookingStatus = "IN_PROGRESS"; // Awaiting customer payment via QR/online
         }
 
-        const completedAt = finalBookingStatus === "COMPLETED" ? new Date() : null;
+        const completedAt = new Date();
 
         await client.query(
             `UPDATE service_bookings
@@ -614,14 +632,12 @@ export const finishBookingService = async ({
             ]
         );
 
-        // Synchronize wallet settlement if service is completed
-        if (finalBookingStatus === "COMPLETED") {
-            walletSyncResult = await syncBookingWalletSettlement({
-                client,
-                serviceCenterId,
-                bookingId,
-            });
-        }
+        // Synchronize wallet settlement
+        walletSyncResult = await syncBookingWalletSettlement({
+            client,
+            serviceCenterId,
+            bookingId,
+        });
 
         await client.query("COMMIT");
     } catch (err) {
@@ -631,13 +647,14 @@ export const finishBookingService = async ({
         client.release();
     }
 
-    // If online mode with pending due, generate Dynamic UPI QR Code for instant scanning
-    if (finalBookingStatus !== "COMPLETED" && newDueAmount > 0) {
+    // If pending due amount exists, generate dynamic UPI QR code for immediate scanning
+    const dueAmountForQr = Math.max(0, Number((newTotalAmount - paidAmount).toFixed(2)));
+    if (dueAmountForQr > 0) {
         try {
             qrCode = await createDynamicUpiQrCode({
                 bookingId,
                 bookingNumber: booking.booking_number,
-                amount: newDueAmount,
+                amount: dueAmountForQr,
                 serviceCenterId,
             });
         } catch (qrErr) {
@@ -647,32 +664,34 @@ export const finishBookingService = async ({
 
     // Dispatch FCM Push Notification to Customer
     let notificationResult = null;
+    const finalRemainingDue = Math.max(0, Number((newTotalAmount - paidAmount).toFixed(2)));
     try {
-        const title = finalBookingStatus === "COMPLETED"
+        const title = finalPaymentStatus === "PAID"
             ? "Service Completed 🏁"
-            : `Service Ready - Payment Due: ₹${newDueAmount.toFixed(2)}`;
+            : `Service Ready - Payment Due: ₹${finalRemainingDue.toFixed(2)}`;
 
         const reasonNote = extraAmountReason ? ` (${extraAmountReason})` : "";
-        const body = finalBookingStatus === "COMPLETED"
+        const body = finalPaymentStatus === "PAID"
             ? (numExtra > 0
                 ? `Your vehicle service (${booking.booking_number}) has been completed by ${booking.service_center_name}. Total amount ₹${newTotalAmount.toFixed(2)} paid in full.`
                 : `Your vehicle service (${booking.booking_number}) has been completed by ${booking.service_center_name}. Thank you!`)
-            : `Your vehicle service (${booking.booking_number}) is ready! Extra amount ₹${numExtra.toFixed(2)}${reasonNote} was added. Remaining due: ₹${newDueAmount.toFixed(2)}. Please scan QR code at center or pay in app.`;
+            : `Your vehicle service (${booking.booking_number}) has been finished! Extra amount ₹${numExtra.toFixed(2)}${reasonNote} was added. Remaining due: ₹${finalRemainingDue.toFixed(2)}. Please tap Pay Now to complete payment or scan QR at center.`;
 
         notificationResult = await sendFcmNotificationToUser({
             userId: booking.user_id,
             title,
             body,
             data: {
-                type: finalBookingStatus === "COMPLETED" ? "SERVICE_COMPLETED" : "PAYMENT_REQUEST",
+                type: finalPaymentStatus === "PAID" ? "SERVICE_COMPLETED" : "PAYMENT_REQUEST",
                 bookingId: String(bookingId),
                 bookingNumber: booking.booking_number,
                 bookingStatus: finalBookingStatus,
                 extraAmount: numExtra.toFixed(2),
                 totalAmount: newTotalAmount.toFixed(2),
                 paidAmount: paidAmount.toFixed(2),
-                dueAmount: newDueAmount.toFixed(2),
+                dueAmount: finalRemainingDue.toFixed(2),
                 paymentStatus: finalPaymentStatus,
+                canPay: finalRemainingDue > 0 ? "true" : "false",
                 qrCodeUrl: qrCode?.imageUrl || "",
                 upiUrl: qrCode?.upiUrl || "",
             },
@@ -689,11 +708,11 @@ export const finishBookingService = async ({
             basePrice,
             deliveryCharge,
             extraAmount: numExtra,
-            grossServicePrice: grossServiceTotal,
+            grossServicePrice: grossCustomerAmount,
             discountSponsoredByMyYaan: discountAmount,
             customerTotalPayable: newTotalAmount,
             customerPaidAmount: paidAmount,
-            remainingDueToPay: newDueAmount,
+            remainingDueToPay: finalRemainingDue,
             platformCommission: commissionAmount,
             partnerTotalShare,
             walletSettlement: walletSyncResult,
@@ -737,7 +756,10 @@ export const recordBookingPayment = async ({
         throw error;
     }
 
-    const currentDue = Number(booking.due_amount || 0);
+    let currentDue = Number(booking.due_amount || 0);
+    if (currentDue <= 0 && booking.payment_status !== "PAID") {
+        currentDue = Math.max(0, Number(booking.final_amount || 0) - Number(booking.paid_amount || 0));
+    }
     if (payAmount > currentDue) {
         const error = new Error(`Payment amount (₹${payAmount}) cannot exceed the due amount (₹${currentDue})`);
         error.statusCode = 400;
