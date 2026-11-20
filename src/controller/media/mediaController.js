@@ -11,7 +11,7 @@ const ALLOWED_MIME_TYPES = new Set([
     "image/gif",
 ]);
 
-const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
+const MAX_FILE_SIZE = 4 * 1024 * 1024; // 4 MB
 
 // Configure multer memory storage (stores file in memory buffer before uploading to Supabase File Storage)
 const upload = multer({
@@ -29,6 +29,13 @@ const upload = multer({
 export const uploadMiddleware = (req, res, next) => {
     upload.any()(req, res, (err) => {
         if (err) {
+            if (err.code === "LIMIT_FILE_SIZE") {
+                return sendResponse(
+                    res,
+                    400,
+                    "Image is too large. Please upload an image less than 4 MB."
+                );
+            }
             return sendResponse(res, 400, err.message || "Failed to process uploaded file");
         }
         if (req.files && req.files.length > 0) {
@@ -86,7 +93,7 @@ export const uploadMedia = async (req, res, next) => {
         }
 
         if (fileBuffer.length > MAX_FILE_SIZE) {
-            return sendResponse(res, 400, "File size exceeds the 10 MB limit");
+            return sendResponse(res, 400, "Image is too large. Please upload an image less than 4 MB.");
         }
 
         if (!ALLOWED_MIME_TYPES.has(mimeType.toLowerCase())) {

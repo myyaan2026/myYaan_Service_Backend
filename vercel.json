@@ -1,5 +1,11 @@
 {
   "version": 2,
+  "crons": [
+    {
+      "path": "/api/cron/midnight-settlement",
+      "schedule": "30 18 * * *"
+    }
+  ],
   "rewrites": [
     {
       "source": "/(.*)",

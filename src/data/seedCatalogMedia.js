@@ -27,7 +27,7 @@ export const OFFICIAL_BRAND_SVGS = {
     // === BIKES ===
     HERO: "https://upload.wikimedia.org/wikipedia/commons/e/e2/Hero_MotoCorp_Logo.svg",
     HONDA: "https://upload.wikimedia.org/wikipedia/commons/7/7b/Honda_Logo.svg",
-    TVS: "https://upload.wikimedia.org/wikipedia/commons/6/6e/TVS_logo.svg",
+    TVS: "https://www.logo.wine/a/logo/TVS_Motor_Company/TVS_Motor_Company-Logo.wine.svg",
     BAJAJ: "https://upload.wikimedia.org/wikipedia/commons/3/3b/Bajaj_Auto_logo.svg",
     ROYAL_ENFIELD: "https://upload.wikimedia.org/wikipedia/commons/8/8f/Royal_Enfield_logo.svg",
     YAMAHA: "https://upload.wikimedia.org/wikipedia/commons/8/8b/Yamaha_Motor_Logo_%28full%29.svg",
