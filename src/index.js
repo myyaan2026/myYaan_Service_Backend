@@ -27,8 +27,9 @@ dotenv.config();
 const app = express();
 //const port = process.env.PORT || 3001;
 
-//Middlewares
-app.use(express.json());
+// Middlewares
+app.use(express.json({ limit: "50mb" }));
+app.use(express.urlencoded({ limit: "50mb", extended: true }));
 app.use(cors());
 
 //Start automated midnight settlement cron
@@ -48,6 +49,7 @@ app.use("/api", servicePartnerWalletRoutes);
 app.use("/api", paymentRoutes);
 app.use("/api", mediaRoutes);
 app.use("/api", deviceRoutes);
+app.use("/", deviceRoutes);
 app.use("/api", systemRoutes);
 app.use("/api", servicePartnerRoutes);
 app.use("/api", servicePartnerProfileRoutes);

@@ -73,3 +73,25 @@ export const triggerManualSettlement = async (req, res, next) => {
         return next(error);
     }
 };
+
+/**
+ * Endpoint for automated cron trigger (Vercel Cron / external scheduler)
+ * GET or POST /api/cron/midnight-settlement
+ */
+export const triggerMidnightSettlementCron = async (req, res, next) => {
+    // Optional CRON_SECRET check if configured
+    const cronSecret = process.env.CRON_SECRET;
+    if (cronSecret) {
+        const authHeader = req.headers.authorization;
+        if (authHeader !== `Bearer ${cronSecret}`) {
+            return sendResponse(res, 401, "Unauthorized cron execution");
+        }
+    }
+
+    try {
+        const result = await settleAllWallets();
+        return sendResponse(res, 200, "Automated midnight settlement executed successfully", result);
+    } catch (error) {
+        return next(error);
+    }
+};

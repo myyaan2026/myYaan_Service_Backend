@@ -332,8 +332,10 @@ export const getPartnerBookingDetails = async ({ serviceCenterId, bookingId }) =
  */
 export const startBookingService = async ({ serviceCenterId, bookingId }) => {
     const check = await pool.query(
-        `SELECT booking_id, booking_status FROM service_bookings
-         WHERE service_center_id = $1 AND booking_id = $2`,
+        `SELECT sb.booking_id, sb.booking_number, sb.booking_status, sb.user_id, sc.service_center_name
+         FROM service_bookings sb
+         JOIN service_centers sc ON sc.service_center_id = sb.service_center_id
+         WHERE sb.service_center_id = $1 AND sb.booking_id = $2`,
         [serviceCenterId, bookingId]
     );
 
@@ -343,7 +345,8 @@ export const startBookingService = async ({ serviceCenterId, bookingId }) => {
         throw error;
     }
 
-    const currentStatus = check.rows[0].booking_status;
+    const booking = check.rows[0];
+    const currentStatus = booking.booking_status;
     if (currentStatus === "COMPLETED") {
         const error = new Error("Cannot start a service that has already been completed");
         error.statusCode = 400;
@@ -363,6 +366,22 @@ export const startBookingService = async ({ serviceCenterId, bookingId }) => {
          WHERE booking_id = $1`,
         [bookingId]
     );
+
+    try {
+        await sendFcmNotificationToUser({
+            userId: booking.user_id,
+            title: "Service Started 🔧",
+            body: `Your vehicle service (${booking.booking_number}) has started at ${booking.service_center_name}.`,
+            data: {
+                type: "SERVICE_STARTED",
+                bookingId: String(bookingId),
+                bookingNumber: booking.booking_number,
+                bookingStatus: "IN_PROGRESS",
+            },
+        });
+    } catch (notifErr) {
+        console.error("[FCM Notification Error on Start Service]:", notifErr);
+    }
 
     return getPartnerBookingDetails({ serviceCenterId, bookingId });
 };
