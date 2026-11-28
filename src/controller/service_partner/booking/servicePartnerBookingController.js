@@ -308,10 +308,13 @@ export const recordPayment = async (req, res, next) => {
 
     const {
         amount,
-        paymentMode = "CASH",
+        paymentMode = "ONLINE",
         paymentMethod = null,
         transactionReference = null,
     } = req.body;
+    if (String(paymentMode).toUpperCase() === "CASH") {
+        return sendResponse(res, 400, "Record cash payment is not allowed separately; select CASH when completing or dropping the service");
+    }
     if (!amount || Number(amount) <= 0) {
         return sendResponse(res, 400, "amount must be greater than zero");
     }

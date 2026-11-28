@@ -85,7 +85,6 @@ const computeBookingWorkflow = ({
         canCompleteService: false,
         canDropVehicle: false,
         canRecordPayment: false,
-        canRecordCashPayment: false,
         requiresArrivalPhotos: subServiceCode === "HOME_SERVICE",
         requiresPickupPhotos: subServiceCode === "PICK_N_DROP",
         requiresDropPhotos: ["HOME_SERVICE", "PICK_N_DROP"].includes(subServiceCode),
@@ -102,7 +101,6 @@ const computeBookingWorkflow = ({
             actions: {
                 ...baseActions,
                 canRecordPayment: dueAmount > 0,
-                canRecordCashPayment: dueAmount > 0,
             },
         };
     }
@@ -126,7 +124,6 @@ const computeBookingWorkflow = ({
                 ...baseActions,
                 canCompleteService: true,
                 canRecordPayment: dueAmount > 0,
-                canRecordCashPayment: dueAmount > 0,
             },
         };
     }
@@ -167,7 +164,6 @@ const computeBookingWorkflow = ({
             actions: {
                 ...baseActions,
                 canRecordPayment: dueAmount > 0,
-                canRecordCashPayment: dueAmount > 0,
             },
         };
     }
@@ -185,7 +181,6 @@ const computeBookingWorkflow = ({
             ...baseActions,
             canCompleteService: true,
             canRecordPayment: dueAmount > 0,
-            canRecordCashPayment: dueAmount > 0,
         },
     };
 };
