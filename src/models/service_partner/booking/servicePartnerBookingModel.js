@@ -49,20 +49,18 @@ const BOOKING_SELECT_SQL = `
     LEFT JOIN user_addresses ua ON ua.address_id = sb.address_id
 `;
 
-const validateFourVehiclePhotos = (photos = {}) => {
+const validateVehiclePhotos = (photos = {}) => {
     const src = photos && typeof photos === "object" ? photos : {};
     const normalized = {
         front: String(src.front || "").trim(),
         back: String(src.back || "").trim(),
-        left: String(src.left || src.leftSide || "").trim(),
-        right: String(src.right || src.rightSide || "").trim(),
+        left: String(src.left || src.leftSide || "").trim() || null,
+        right: String(src.right || src.rightSide || "").trim() || null,
     };
-    const missing = Object.entries(normalized)
-        .filter(([, val]) => !val)
-        .map(([key]) => key);
+    const missing = ["front", "back"].filter((key) => !normalized[key]);
     if (missing.length > 0) {
         const error = new Error(
-            `All 4 vehicle photos (front, back, left, right) are required. Missing: ${missing.join(", ")}`
+            `Front and back vehicle photos are mandatory. Missing: ${missing.join(", ")}`
         );
         error.statusCode = 400;
         throw error;
@@ -88,8 +86,9 @@ const computeBookingWorkflow = ({
         canDropVehicle: false,
         canRecordPayment: false,
         canRecordCashPayment: false,
+        requiresArrivalPhotos: subServiceCode === "HOME_SERVICE",
         requiresPickupPhotos: subServiceCode === "PICK_N_DROP",
-        requiresDropPhotos: subServiceCode === "PICK_N_DROP",
+        requiresDropPhotos: ["HOME_SERVICE", "PICK_N_DROP"].includes(subServiceCode),
         requiresChecklistCompletion: checklist.length > 0,
     };
 
@@ -534,7 +533,7 @@ export const getPartnerBookingDetails = async ({ serviceCenterId, bookingId }) =
 /**
  * Mark that the service partner has reached the customer's location (HOME_SERVICE or PICK_N_DROP).
  */
-export const markPartnerReachedLocation = async ({ serviceCenterId, bookingId }) => {
+export const markPartnerReachedLocation = async ({ serviceCenterId, bookingId, photos = null }) => {
     const check = await pool.query(
         `SELECT sb.booking_id, sb.booking_number, sb.booking_status, sb.user_id,
                 sb.partner_reached_at, sst.sub_service_code, sc.service_center_name
@@ -568,12 +567,18 @@ export const markPartnerReachedLocation = async ({ serviceCenterId, bookingId })
         throw error;
     }
 
+    let validatedPhotos = null;
+    if (booking.sub_service_code === "HOME_SERVICE") {
+        validatedPhotos = validateVehiclePhotos(photos);
+    }
+
     await pool.query(
         `UPDATE service_bookings
          SET partner_reached_at = COALESCE(partner_reached_at, CURRENT_TIMESTAMP),
+             pickup_photos = COALESCE($1::jsonb, pickup_photos),
              updated_at = CURRENT_TIMESTAMP
-         WHERE booking_id = $1`,
-        [bookingId]
+         WHERE booking_id = $2`,
+        [validatedPhotos ? JSON.stringify(validatedPhotos) : null, bookingId]
     );
 
     try {
@@ -632,7 +637,7 @@ export const submitVehiclePickup = async ({ serviceCenterId, bookingId, photos }
         throw error;
     }
 
-    const validatedPhotos = validateFourVehiclePhotos(photos);
+    const validatedPhotos = validateVehiclePhotos(photos);
 
     await pool.query(
         `UPDATE service_bookings
@@ -700,7 +705,7 @@ export const startBookingService = async ({ serviceCenterId, bookingId }) => {
         throw error;
     }
     if (booking.sub_service_code === "PICK_N_DROP" && (!booking.partner_reached_at || !booking.vehicle_picked_at)) {
-        const error = new Error("Please reach pickup location and upload 4 pickup photos before starting the service");
+        const error = new Error("Please reach pickup location and upload mandatory vehicle photos before starting the service");
         error.statusCode = 400;
         throw error;
     }
@@ -862,6 +867,7 @@ export const finishBookingService = async ({
     paymentMode = null,
     isCashCollected = false,
     completedChecklist = [],
+    photos = null,
 }) => {
     const bookingCheck = await pool.query(
         `SELECT sb.*, sc.service_center_name, so.checklist, sst.sub_service_code
@@ -896,6 +902,7 @@ export const finishBookingService = async ({
         throw error;
     }
     const isPickNDrop = booking.sub_service_code === "PICK_N_DROP";
+    const isHomeService = booking.sub_service_code === "HOME_SERVICE";
     if (isPickNDrop && booking.service_work_completed_at) {
         const error = new Error("Service work is already completed. Please drop the vehicle at the customer location");
         error.statusCode = 400;
@@ -918,6 +925,11 @@ export const finishBookingService = async ({
             error.statusCode = 400;
             throw error;
         }
+    }
+
+    let completionPhotos = null;
+    if (isHomeService) {
+        completionPhotos = validateVehiclePhotos(photos);
     }
 
     const numExtra = Math.max(0, Number(extraAmount) || 0);
@@ -1017,8 +1029,9 @@ export const finishBookingService = async ({
                  service_work_completed_at = COALESCE(service_work_completed_at, $9),
                  service_completed_at = COALESCE(service_completed_at, $10),
                  completed_checklist = $11,
+                 drop_photos = COALESCE($12::jsonb, drop_photos),
                  updated_at = CURRENT_TIMESTAMP
-             WHERE booking_id = $12`,
+             WHERE booking_id = $13`,
             [
                 finalBookingStatus,
                 numExtra,
@@ -1031,6 +1044,7 @@ export const finishBookingService = async ({
                 workCompletedAt,
                 completedAt,
                 expectedChecklist,
+                completionPhotos ? JSON.stringify(completionPhotos) : null,
                 bookingId,
             ]
         );
@@ -1177,7 +1191,7 @@ export const submitVehicleDrop = async ({
         throw error;
     }
 
-    const validatedPhotos = validateFourVehiclePhotos(photos);
+    const validatedPhotos = validateVehiclePhotos(photos);
 
     const normalizedMode = paymentMode ? String(paymentMode).toUpperCase() : null;
     const isCashMode = isCashCollected === true || normalizedMode === "CASH";
@@ -1386,7 +1400,7 @@ export const recordBookingPayment = async ({
         throw error;
     }
     if (booking.sub_service_code === "PICK_N_DROP" && !booking.vehicle_dropped_at) {
-        const error = new Error("Please drop the vehicle with 4 photos before recording final payment");
+        const error = new Error("Please drop the vehicle with mandatory photos before recording final payment");
         error.statusCode = 400;
         throw error;
     }
