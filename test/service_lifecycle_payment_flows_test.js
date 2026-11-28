@@ -110,6 +110,8 @@ async function runLifecycleTests() {
             throw new Error(`Expected 400 when checklist is incomplete, got ${incompleteFinishRes.status}`);
         }
 
+        const samplePhotos = { front: "med_front_lifecycle", back: "med_back_lifecycle" };
+
         // Partner finishes service and adds ₹200 extra amount (mode: ONLINE)
         const finishRes1 = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/finish`, {
             method: "POST",
@@ -119,6 +121,7 @@ async function runLifecycleTests() {
                 extraAmountReason: "Engine flush and coolant top-up",
                 paymentMode: "ONLINE",
                 completedChecklist: fullChecklist,
+                photos: samplePhotos,
             }),
         });
         const finishData1 = await finishRes1.json();
@@ -201,6 +204,7 @@ async function runLifecycleTests() {
                 paymentMode: "CASH",
                 isCashCollected: true,
                 completedChecklist: fullChecklist,
+                photos: samplePhotos,
             }),
         });
         const finishCashData = await finishCashRes.json();
@@ -247,6 +251,7 @@ async function runLifecycleTests() {
                 paymentMode: "CASH",
                 isCashCollected: true,
                 completedChecklist: fullChecklist,
+                photos: samplePhotos,
             }),
         });
         const payLaterCashData = await payLaterCashRes.json();
@@ -287,6 +292,7 @@ async function runLifecycleTests() {
             body: JSON.stringify({
                 extraAmount: 0,
                 completedChecklist: fullChecklist,
+                photos: samplePhotos,
             }),
         });
         const prepaidNoExtraData = await prepaidNoExtraRes.json();

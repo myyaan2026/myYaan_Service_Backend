@@ -84,8 +84,20 @@ async function runPickupDropAndHomeTests() {
         const homeEarlyStart = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/start`, { method: "POST", headers });
         if (homeEarlyStart.status !== 400) throw new Error("Expected 400 starting HOME_SERVICE before reach-location");
 
-        // Reach location
-        const homeReach = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/reach-location`, { method: "POST", headers });
+        // Reach location without front/back photos must fail
+        const homeBadReach = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/reach-location`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ photos: { front: "only_front" } }),
+        });
+        if (homeBadReach.status !== 400) throw new Error("Expected 400 for HOME_SERVICE reach-location without back photo");
+
+        // Reach location with only mandatory front & back photos (left/right optional)
+        const homeReach = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/reach-location`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ photos: { front: samplePhotos.front, back: samplePhotos.back } }),
+        });
         const homeReachData = await homeReach.json();
         if (homeReach.status !== 200 || homeReachData.data?.workflowStage !== "REACHED_LOCATION") {
             throw new Error("Expected REACHED_LOCATION after reach-location");
@@ -96,10 +108,22 @@ async function runPickupDropAndHomeTests() {
         if (homeStart.status !== 200) throw new Error("Expected HOME_SERVICE start to succeed");
 
         const checklist = homeDetail.data?.service?.serviceOption?.checklist || [];
-        const homeFinish = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/finish`, {
+        const homeBadFinish = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/finish`, {
             method: "POST",
             headers,
             body: JSON.stringify({ paymentMode: "CASH", isCashCollected: true, completedChecklist: checklist }),
+        });
+        if (homeBadFinish.status !== 400) throw new Error("Expected 400 for HOME_SERVICE finish without front/back photos");
+
+        const homeFinish = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/finish`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+                paymentMode: "CASH",
+                isCashCollected: true,
+                completedChecklist: checklist,
+                photos: { front: samplePhotos.front, back: samplePhotos.back },
+            }),
         });
         const homeFinishData = await homeFinish.json();
         if (homeFinish.status !== 200 || homeFinishData.data?.booking?.bookingStatus !== "COMPLETED") {
@@ -134,19 +158,19 @@ async function runPickupDropAndHomeTests() {
         const pndReach = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/reach-location`, { method: "POST", headers });
         if (pndReach.status !== 200) throw new Error("Expected reach-location 200");
 
-        // Pickup without all 4 photos must fail
+        // Pickup without mandatory front/back photos must fail
         const pndBadPickup = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/pickup`, {
             method: "POST",
             headers,
-            body: JSON.stringify({ photos: { front: "a", back: "b" } }),
+            body: JSON.stringify({ photos: { front: "a", left: "c" } }),
         });
-        if (pndBadPickup.status !== 400) throw new Error("Expected 400 when < 4 pickup photos provided");
+        if (pndBadPickup.status !== 400) throw new Error("Expected 400 when back photo missing on pickup");
 
-        // Pickup with 4 photos
+        // Pickup with mandatory front & back photos (left/right optional)
         const pndPickup = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/pickup`, {
             method: "POST",
             headers,
-            body: JSON.stringify({ photos: samplePhotos }),
+            body: JSON.stringify({ photos: { front: samplePhotos.front, back: samplePhotos.back } }),
         });
         const pndPickupData = await pndPickup.json();
         if (pndPickup.status !== 200 || pndPickupData.data?.workflowStage !== "VEHICLE_PICKED") {
@@ -179,19 +203,19 @@ async function runPickupDropAndHomeTests() {
         });
         if (pndEarlyPay.status !== 400) throw new Error("Expected 400 recording payment before drop");
 
-        // Drop without 4 photos must fail
+        // Drop without mandatory front/back photos must fail
         const pndBadDrop = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/drop`, {
             method: "POST",
             headers,
             body: JSON.stringify({ photos: { front: "a" }, paymentMode: "ONLINE" }),
         });
-        if (pndBadDrop.status !== 400) throw new Error("Expected 400 when < 4 drop photos provided");
+        if (pndBadDrop.status !== 400) throw new Error("Expected 400 when back photo missing on drop");
 
-        // Drop with 4 photos + ONLINE -> generates QR, stays IN_PROGRESS until paid
+        // Drop with mandatory front & back photos + ONLINE -> generates QR, stays IN_PROGRESS until paid
         const pndDropOnline = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/drop`, {
             method: "POST",
             headers,
-            body: JSON.stringify({ photos: samplePhotos, paymentMode: "ONLINE" }),
+            body: JSON.stringify({ photos: { front: samplePhotos.front, back: samplePhotos.back }, paymentMode: "ONLINE" }),
         });
         const pndDropOnlineData = await pndDropOnline.json();
         if (pndDropOnline.status !== 200 || pndDropOnlineData.data?.booking?.bookingStatus !== "IN_PROGRESS") {

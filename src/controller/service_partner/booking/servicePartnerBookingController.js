@@ -134,7 +134,8 @@ export const reachLocation = async (req, res, next) => {
             return sendResponse(res, 404, "Active service centre not found. Please complete address first.");
         }
 
-        const data = await markPartnerReachedLocation({ serviceCenterId, bookingId });
+        const photos = req.body?.photos || req.body || null;
+        const data = await markPartnerReachedLocation({ serviceCenterId, bookingId, photos });
         return sendResponse(res, 200, "Reached customer location successfully", data);
     } catch (error) {
         if (error.statusCode) {
@@ -215,6 +216,7 @@ export const finishService = async (req, res, next) => {
         completedChecklist = null,
         selectedChecklist = null,
         checklist = null,
+        photos = null,
     } = req.body;
 
     if (extraAmount < 0) {
@@ -240,6 +242,7 @@ export const finishService = async (req, res, next) => {
             paymentMode,
             isCashCollected: Boolean(isCashCollected),
             completedChecklist: resolvedChecklist,
+            photos: photos || req.body || null,
         });
 
         return sendResponse(res, 200, "Service completed successfully", result);
