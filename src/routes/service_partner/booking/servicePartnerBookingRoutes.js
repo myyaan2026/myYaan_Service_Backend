@@ -5,8 +5,11 @@ import {
     getPreviousBookings,
     getUpcomingBookings,
     getBookingDetails,
+    reachLocation,
+    pickupVehicle,
     startService,
     finishService,
+    dropVehicle,
     recordPayment,
     checkBookingQrPaymentStatus,
 } from "../../../controller/service_partner/booking/servicePartnerBookingController.js";
@@ -26,8 +29,11 @@ router.get("/service-partners/bookings/upcoming", ...partnerOnly, getUpcomingBoo
 router.get("/service-partners/bookings/:bookingId", ...partnerOnly, getBookingDetails);
 
 // Service actions
+router.post("/service-partners/bookings/:bookingId/reach-location", ...partnerOnly, reachLocation);
+router.post("/service-partners/bookings/:bookingId/pickup", ...partnerOnly, pickupVehicle);
 router.post("/service-partners/bookings/:bookingId/start", ...partnerOnly, startService);
 router.post("/service-partners/bookings/:bookingId/finish", ...partnerOnly, finishService);
+router.post("/service-partners/bookings/:bookingId/drop", ...partnerOnly, dropVehicle);
 router.post("/service-partners/bookings/:bookingId/payment", ...partnerOnly, recordPayment);
 router.get("/service-partners/bookings/:bookingId/qr-payment-status", ...partnerOnly, checkBookingQrPaymentStatus);
 

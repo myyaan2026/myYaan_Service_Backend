@@ -34,6 +34,7 @@ const migrations = [
     "service_partner_creation/create_partner_bookings_wallet_and_bank.sql",
     "service_partner_creation/add_distance_to_service_center_sub_services.sql",
     "service_partner_creation/add_completed_checklist_to_service_bookings.sql",
+    "service_partner_creation/add_pickup_drop_flow_to_service_bookings.sql",
 ];
 
 const run = async () => {
