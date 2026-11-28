@@ -25,8 +25,7 @@ const BOOKING_SELECT_SQL = `
            sst.sub_service_id, sst.sub_service_code, sst.sub_service_name,
            scs.distance_km AS sub_service_distance_km,
            so.service_option_id, so.service_option_code, so.service_option_name,
-           so.short_description, so.full_description, so.checklist,
-           so.additional_charge_note, so.estimated_duration_minutes, so.warranty_description
+           so.checklist
     FROM service_bookings sb
     JOIN users u ON u.user_id = sb.user_id
     LEFT JOIN user_profiles up ON up.user_id = u.user_id
@@ -88,7 +87,6 @@ export const formatBookingRow = (row) => {
             serviceId: Number(row.service_id),
             serviceName: row.service_name,
             serviceCode: row.service_code,
-            checklist,
             completedChecklist,
             subService: row.sub_service_id ? {
                 subServiceId: Number(row.sub_service_id),
@@ -101,12 +99,7 @@ export const formatBookingRow = (row) => {
                 serviceOptionId: Number(row.service_option_id),
                 serviceOptionCode: row.service_option_code || null,
                 serviceOptionName: row.service_option_name,
-                shortDescription: row.short_description || null,
-                fullDescription: row.full_description || null,
                 checklist,
-                additionalChargeNote: row.additional_charge_note || null,
-                estimatedDurationMinutes: row.estimated_duration_minutes ? Number(row.estimated_duration_minutes) : null,
-                warrantyDescription: row.warranty_description || null,
             } : null,
         },
         pricing: {

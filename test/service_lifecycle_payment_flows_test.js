@@ -32,9 +32,9 @@ async function runLifecycleTests() {
             headers: partnerHeaders,
         });
         const checklistData = await checklistRes.json();
-        const fullChecklist = checklistData.data?.service?.checklist || [];
+        const fullChecklist = checklistData.data?.service?.serviceOption?.checklist || [];
         if (!fullChecklist.length) {
-            throw new Error("Expected booking details to include non-empty service.checklist");
+            throw new Error("Expected booking details to include non-empty service.serviceOption.checklist");
         }
 
         // =========================================================================
