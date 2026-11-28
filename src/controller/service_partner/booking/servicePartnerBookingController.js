@@ -3,8 +3,11 @@ import {
     getPartnerPreviousBookings,
     getPartnerUpcomingBookings,
     getPartnerBookingDetails,
+    markPartnerReachedLocation,
+    submitVehiclePickup,
     startBookingService,
     finishBookingService,
+    submitVehicleDrop,
     recordBookingPayment,
     getBookingQrPaymentStatus,
 } from "../../../models/service_partner/booking/servicePartnerBookingModel.js";
@@ -116,6 +119,59 @@ export const getBookingDetails = async (req, res, next) => {
 };
 
 /**
+ * POST /api/service-partners/bookings/:bookingId/reach-location
+ * Partner marks arrival at customer location (HOME_SERVICE or PICK_N_DROP pickup).
+ */
+export const reachLocation = async (req, res, next) => {
+    const bookingId = positiveId(req.params.bookingId);
+    if (!bookingId) {
+        return sendResponse(res, 400, "bookingId must be a positive integer");
+    }
+
+    try {
+        const serviceCenterId = await resolveServiceCenterId(req);
+        if (!serviceCenterId) {
+            return sendResponse(res, 404, "Active service centre not found. Please complete address first.");
+        }
+
+        const data = await markPartnerReachedLocation({ serviceCenterId, bookingId });
+        return sendResponse(res, 200, "Reached customer location successfully", data);
+    } catch (error) {
+        if (error.statusCode) {
+            return sendResponse(res, error.statusCode, error.message);
+        }
+        return next(error);
+    }
+};
+
+/**
+ * POST /api/service-partners/bookings/:bookingId/pickup
+ * Partner uploads 4 vehicle photos (front, back, left, right) and marks vehicle picked up (PICK_N_DROP).
+ */
+export const pickupVehicle = async (req, res, next) => {
+    const bookingId = positiveId(req.params.bookingId);
+    if (!bookingId) {
+        return sendResponse(res, 400, "bookingId must be a positive integer");
+    }
+
+    try {
+        const serviceCenterId = await resolveServiceCenterId(req);
+        if (!serviceCenterId) {
+            return sendResponse(res, 404, "Active service centre not found. Please complete address first.");
+        }
+
+        const photos = req.body?.photos || req.body || {};
+        const data = await submitVehiclePickup({ serviceCenterId, bookingId, photos });
+        return sendResponse(res, 200, "Vehicle picked up successfully", data);
+    } catch (error) {
+        if (error.statusCode) {
+            return sendResponse(res, error.statusCode, error.message);
+        }
+        return next(error);
+    }
+};
+
+/**
  * POST /api/service-partners/bookings/:bookingId/start
  * Partner starts the service when vehicle arrives.
  */
@@ -187,6 +243,48 @@ export const finishService = async (req, res, next) => {
         });
 
         return sendResponse(res, 200, "Service completed successfully", result);
+    } catch (error) {
+        if (error.statusCode) {
+            return sendResponse(res, error.statusCode, error.message);
+        }
+        return next(error);
+    }
+};
+
+/**
+ * POST /api/service-partners/bookings/:bookingId/drop
+ * Partner submits 4 drop photos (front, back, left, right) and selects payment mode (CASH or ONLINE) for PICK_N_DROP.
+ */
+export const dropVehicle = async (req, res, next) => {
+    const bookingId = positiveId(req.params.bookingId);
+    if (!bookingId) {
+        return sendResponse(res, 400, "bookingId must be a positive integer");
+    }
+
+    const {
+        photos = null,
+        paymentMode = null,
+        isCashCollected = false,
+    } = req.body || {};
+
+    try {
+        const serviceCenterId = await resolveServiceCenterId(req);
+        if (!serviceCenterId) {
+            return sendResponse(res, 404, "Active service centre not found. Please complete address first.");
+        }
+
+        const result = await submitVehicleDrop({
+            serviceCenterId,
+            bookingId,
+            photos: photos || req.body || {},
+            paymentMode,
+            isCashCollected: Boolean(isCashCollected),
+        });
+
+        const message = result.booking?.bookingStatus === "COMPLETED"
+            ? "Vehicle dropped and service completed successfully"
+            : "Vehicle dropped. Payment request sent to customer";
+        return sendResponse(res, 200, message, result);
     } catch (error) {
         if (error.statusCode) {
             return sendResponse(res, error.statusCode, error.message);
