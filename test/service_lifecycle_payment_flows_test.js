@@ -28,6 +28,56 @@ async function runLifecycleTests() {
 
     try {
         const testBookingId = 6;
+        const checklistRes = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}`, {
+            headers: partnerHeaders,
+        });
+        const checklistData = await checklistRes.json();
+        const fullChecklist = checklistData.data?.service?.checklist || [];
+        if (!fullChecklist.length) {
+            throw new Error("Expected booking details to include non-empty service.checklist");
+        }
+
+        // =========================================================================
+        // SCENARIO 0: Before service starts, cannot record cash payment or finish
+        // =========================================================================
+        console.log("\n--- SCENARIO 0: Pre-start guards (no cash payment / finish before start) ---");
+        await pool.query("DELETE FROM partner_wallet_transactions WHERE booking_id = $1", [testBookingId]);
+        await pool.query("DELETE FROM booking_payments WHERE booking_id = $1", [testBookingId]);
+        await pool.query(
+            `UPDATE service_bookings
+             SET booking_status = 'CONFIRMED', service_started_at = NULL, service_completed_at = NULL,
+                 completed_checklist = '{}', extra_amount = 0.00, extra_amount_reason = NULL,
+                 final_amount = 500.00, paid_amount = 0.00, due_amount = 500.00,
+                 payment_status = 'PENDING', payment_mode = 'PAY_LATER'
+             WHERE booking_id = $1`,
+            [testBookingId]
+        );
+
+        const preStartDetailRes = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}`, {
+            headers: partnerHeaders,
+        });
+        const preStartDetail = await preStartDetailRes.json();
+        if (preStartDetail.data?.actions?.canRecordCashPayment !== false || preStartDetail.data?.actions?.canRecordPayment !== false) {
+            throw new Error("Expected canRecordCashPayment and canRecordPayment to be false before starting service");
+        }
+
+        const preStartPayRes = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/payment`, {
+            method: "POST",
+            headers: partnerHeaders,
+            body: JSON.stringify({ amount: 500, paymentMode: "CASH" }),
+        });
+        if (preStartPayRes.status !== 400) {
+            throw new Error(`Expected 400 when recording cash payment before start, got ${preStartPayRes.status}`);
+        }
+
+        const preStartFinishRes = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/finish`, {
+            method: "POST",
+            headers: partnerHeaders,
+            body: JSON.stringify({ completedChecklist: fullChecklist }),
+        });
+        if (preStartFinishRes.status !== 400) {
+            throw new Error(`Expected 400 when finishing before start, got ${preStartFinishRes.status}`);
+        }
 
         // =========================================================================
         // SCENARIO 1: Prepaid booking, extra amount added, customer pays online via
@@ -39,11 +89,26 @@ async function runLifecycleTests() {
         await pool.query(
             `UPDATE service_bookings
              SET booking_status = 'IN_PROGRESS', service_started_at = CURRENT_TIMESTAMP, service_completed_at = NULL,
-                 extra_amount = 0.00, extra_amount_reason = NULL, final_amount = 500.00,
+                 completed_checklist = '{}', extra_amount = 0.00, extra_amount_reason = NULL, final_amount = 500.00,
                  paid_amount = 500.00, due_amount = 0.00, payment_status = 'PAID', payment_mode = 'ONLINE'
              WHERE booking_id = $1`,
             [testBookingId]
         );
+
+        // Incomplete checklist must be rejected
+        const incompleteFinishRes = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/finish`, {
+            method: "POST",
+            headers: partnerHeaders,
+            body: JSON.stringify({
+                extraAmount: 200,
+                extraAmountReason: "Engine flush and coolant top-up",
+                paymentMode: "ONLINE",
+                completedChecklist: fullChecklist.slice(0, 1),
+            }),
+        });
+        if (incompleteFinishRes.status !== 400) {
+            throw new Error(`Expected 400 when checklist is incomplete, got ${incompleteFinishRes.status}`);
+        }
 
         // Partner finishes service and adds ₹200 extra amount (mode: ONLINE)
         const finishRes1 = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/finish`, {
@@ -53,6 +118,7 @@ async function runLifecycleTests() {
                 extraAmount: 200,
                 extraAmountReason: "Engine flush and coolant top-up",
                 paymentMode: "ONLINE",
+                completedChecklist: fullChecklist,
             }),
         });
         const finishData1 = await finishRes1.json();
@@ -134,6 +200,7 @@ async function runLifecycleTests() {
                 extraAmountReason: "Brake shoe replaced",
                 paymentMode: "CASH",
                 isCashCollected: true,
+                completedChecklist: fullChecklist,
             }),
         });
         const finishCashData = await finishCashRes.json();
@@ -179,6 +246,7 @@ async function runLifecycleTests() {
                 extraAmount: 0,
                 paymentMode: "CASH",
                 isCashCollected: true,
+                completedChecklist: fullChecklist,
             }),
         });
         const payLaterCashData = await payLaterCashRes.json();
@@ -218,6 +286,7 @@ async function runLifecycleTests() {
             headers: partnerHeaders,
             body: JSON.stringify({
                 extraAmount: 0,
+                completedChecklist: fullChecklist,
             }),
         });
         const prepaidNoExtraData = await prepaidNoExtraRes.json();

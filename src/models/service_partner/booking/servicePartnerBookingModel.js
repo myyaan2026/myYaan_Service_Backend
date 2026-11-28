@@ -10,7 +10,7 @@ const BOOKING_SELECT_SQL = `
            sb.base_price, sb.delivery_charge, sb.discount_amount, sb.commission_amount,
            sb.extra_amount, sb.extra_amount_reason, sb.final_amount,
            sb.paid_amount, sb.due_amount,
-           sb.service_started_at, sb.service_completed_at, sb.created_at,
+           sb.service_started_at, sb.service_completed_at, sb.completed_checklist, sb.created_at,
            u.user_id AS customer_user_id, u.mobile AS customer_mobile,
            up.first_name, up.last_name, up.profile_pic_url,
            COALESCE(up.profile_pic_media_code, up.profile_pic_id::text) AS profile_pic_id,
@@ -24,7 +24,9 @@ const BOOKING_SELECT_SQL = `
            st.service_id, st.service_name, st.service_code,
            sst.sub_service_id, sst.sub_service_code, sst.sub_service_name,
            scs.distance_km AS sub_service_distance_km,
-           so.service_option_id, so.service_option_name
+           so.service_option_id, so.service_option_code, so.service_option_name,
+           so.short_description, so.full_description, so.checklist,
+           so.additional_charge_note, so.estimated_duration_minutes, so.warranty_description
     FROM service_bookings sb
     JOIN users u ON u.user_id = sb.user_id
     LEFT JOIN user_profiles up ON up.user_id = u.user_id
@@ -40,70 +42,93 @@ const BOOKING_SELECT_SQL = `
     LEFT JOIN service_options so ON so.service_option_id = sb.service_option_id
 `;
 
-export const formatBookingRow = (row) => ({
-    bookingId: Number(row.booking_id),
-    bookingNumber: row.booking_number,
-    bookingDate: row.booking_date instanceof Date ? row.booking_date.toISOString().split("T")[0] : String(row.booking_date).split("T")[0],
-    bookingTimeSlot: row.booking_time_slot,
-    slotStartTime: row.slot_start_time,
-    slotEndTime: row.slot_end_time,
-    bookingStatus: row.booking_status,
-    paymentStatus: row.payment_status,
-    paymentMode: row.payment_mode,
-    customer: {
-        userId: Number(row.customer_user_id),
-        name: [row.first_name, row.last_name].filter(Boolean).join(" ").trim() || "Customer",
-        mobile: row.customer_mobile,
-        profilePicId: row.profile_pic_id || null,
-        profilePicUrl: row.profile_pic_url || null,
-    },
-    vehicle: {
-        vehicleType: row.vehicle_type || null,
-        vehicleNumber: row.vehicle_number || null,
-        companyName: row.company_name || null,
-        companyLogoMediaId: row.company_logo_media_id || null,
-        companyLogoUrl: row.company_logo_url || null,
-        modelName: row.model_name || null,
-        modelImageMediaId: row.model_image_media_id || null,
-        modelImageUrl: row.model_image_url || null,
-    },
-    service: {
-        serviceId: Number(row.service_id),
-        serviceName: row.service_name,
-        serviceCode: row.service_code,
-        subService: row.sub_service_id ? {
-            subServiceId: Number(row.sub_service_id),
-            subServiceCode: row.sub_service_code,
-            subServiceName: row.sub_service_name,
-            requiresDistance: ["HOME_SERVICE", "PICK_N_DROP"].includes(row.sub_service_code),
-            distanceKm: row.sub_service_distance_km ? Number(row.sub_service_distance_km) : null,
-        } : null,
-        serviceOption: row.service_option_id ? {
-            serviceOptionId: Number(row.service_option_id),
-            serviceOptionName: row.service_option_name,
-        } : null,
-    },
-    pricing: {
-        basePrice: Number(row.base_price || 0),
-        deliveryCharge: Number(row.delivery_charge || 0),
-        discountAmount: Number(row.discount_amount || 0),
-        commissionAmount: Number(row.commission_amount || 0),
-        extraAmount: Number(row.extra_amount || 0),
-        extraAmountReason: row.extra_amount_reason || null,
-        totalAmount: Number(row.final_amount || 0),
-        paidAmount: Number(row.paid_amount || 0) > 0
-            ? Number(row.paid_amount)
-            : (row.payment_status === "PAID" ? Number(row.final_amount || 0) : 0),
-        dueAmount: row.payment_status === "PAID"
-            ? 0
-            : Number(row.due_amount !== null && row.due_amount !== undefined ? row.due_amount : row.final_amount),
-    },
-    timing: {
-        serviceStartedAt: row.service_started_at || null,
-        serviceCompletedAt: row.service_completed_at || null,
-        createdAt: row.created_at,
-    },
-});
+export const formatBookingRow = (row) => {
+    const checklist = Array.isArray(row.checklist) ? row.checklist : [];
+    const completedChecklist = Array.isArray(row.completed_checklist) ? row.completed_checklist : [];
+    const dueAmount = row.payment_status === "PAID"
+        ? 0
+        : Number(row.due_amount !== null && row.due_amount !== undefined ? row.due_amount : row.final_amount);
+    const isStartedOrCompleted = ["IN_PROGRESS", "COMPLETED"].includes(row.booking_status);
+
+    return {
+        bookingId: Number(row.booking_id),
+        bookingNumber: row.booking_number,
+        bookingDate: row.booking_date instanceof Date ? row.booking_date.toISOString().split("T")[0] : String(row.booking_date).split("T")[0],
+        bookingTimeSlot: row.booking_time_slot,
+        slotStartTime: row.slot_start_time,
+        slotEndTime: row.slot_end_time,
+        bookingStatus: row.booking_status,
+        paymentStatus: row.payment_status,
+        paymentMode: row.payment_mode,
+        actions: {
+            canStartService: ["PENDING", "CONFIRMED"].includes(row.booking_status),
+            canCompleteService: row.booking_status === "IN_PROGRESS",
+            canRecordPayment: isStartedOrCompleted && dueAmount > 0,
+            canRecordCashPayment: isStartedOrCompleted && dueAmount > 0,
+            requiresChecklistCompletion: checklist.length > 0,
+        },
+        customer: {
+            userId: Number(row.customer_user_id),
+            name: [row.first_name, row.last_name].filter(Boolean).join(" ").trim() || "Customer",
+            mobile: row.customer_mobile,
+            profilePicId: row.profile_pic_id || null,
+            profilePicUrl: row.profile_pic_url || null,
+        },
+        vehicle: {
+            vehicleType: row.vehicle_type || null,
+            vehicleNumber: row.vehicle_number || null,
+            companyName: row.company_name || null,
+            companyLogoMediaId: row.company_logo_media_id || null,
+            companyLogoUrl: row.company_logo_url || null,
+            modelName: row.model_name || null,
+            modelImageMediaId: row.model_image_media_id || null,
+            modelImageUrl: row.model_image_url || null,
+        },
+        service: {
+            serviceId: Number(row.service_id),
+            serviceName: row.service_name,
+            serviceCode: row.service_code,
+            checklist,
+            completedChecklist,
+            subService: row.sub_service_id ? {
+                subServiceId: Number(row.sub_service_id),
+                subServiceCode: row.sub_service_code,
+                subServiceName: row.sub_service_name,
+                requiresDistance: ["HOME_SERVICE", "PICK_N_DROP"].includes(row.sub_service_code),
+                distanceKm: row.sub_service_distance_km ? Number(row.sub_service_distance_km) : null,
+            } : null,
+            serviceOption: row.service_option_id ? {
+                serviceOptionId: Number(row.service_option_id),
+                serviceOptionCode: row.service_option_code || null,
+                serviceOptionName: row.service_option_name,
+                shortDescription: row.short_description || null,
+                fullDescription: row.full_description || null,
+                checklist,
+                additionalChargeNote: row.additional_charge_note || null,
+                estimatedDurationMinutes: row.estimated_duration_minutes ? Number(row.estimated_duration_minutes) : null,
+                warrantyDescription: row.warranty_description || null,
+            } : null,
+        },
+        pricing: {
+            basePrice: Number(row.base_price || 0),
+            deliveryCharge: Number(row.delivery_charge || 0),
+            discountAmount: Number(row.discount_amount || 0),
+            commissionAmount: Number(row.commission_amount || 0),
+            extraAmount: Number(row.extra_amount || 0),
+            extraAmountReason: row.extra_amount_reason || null,
+            totalAmount: Number(row.final_amount || 0),
+            paidAmount: Number(row.paid_amount || 0) > 0
+                ? Number(row.paid_amount)
+                : (row.payment_status === "PAID" ? Number(row.final_amount || 0) : 0),
+            dueAmount,
+        },
+        timing: {
+            serviceStartedAt: row.service_started_at || null,
+            serviceCompletedAt: row.service_completed_at || null,
+            createdAt: row.created_at,
+        },
+    };
+};
 
 /**
  * Returns Home screen bookings overview:
@@ -514,11 +539,13 @@ export const finishBookingService = async ({
     extraAmountReason = null,
     paymentMode = null,
     isCashCollected = false,
+    completedChecklist = [],
 }) => {
     const bookingCheck = await pool.query(
-        `SELECT sb.*, sc.service_center_name
+        `SELECT sb.*, sc.service_center_name, so.checklist
          FROM service_bookings sb
          JOIN service_centers sc ON sc.service_center_id = sb.service_center_id
+         LEFT JOIN service_options so ON so.service_option_id = sb.service_option_id
          WHERE sb.service_center_id = $1 AND sb.booking_id = $2`,
         [serviceCenterId, bookingId]
     );
@@ -539,6 +566,29 @@ export const finishBookingService = async ({
         const error = new Error("Cannot finish a cancelled booking");
         error.statusCode = 400;
         throw error;
+    }
+    if (booking.booking_status !== "IN_PROGRESS") {
+        const error = new Error("Service must be started before it can be completed");
+        error.statusCode = 400;
+        throw error;
+    }
+
+    const expectedChecklist = Array.isArray(booking.checklist)
+        ? booking.checklist.map((item) => String(item).trim()).filter(Boolean)
+        : [];
+    if (expectedChecklist.length > 0) {
+        const providedItems = Array.isArray(completedChecklist)
+            ? completedChecklist.map((item) => String(item).trim().toLowerCase()).filter(Boolean)
+            : [];
+        const providedSet = new Set(providedItems);
+        const missingItems = expectedChecklist.filter((item) => !providedSet.has(item.toLowerCase()));
+        if (missingItems.length > 0) {
+            const error = new Error(
+                `Please select all service checklist items before completing the service. Missing: ${missingItems.join(", ")}`
+            );
+            error.statusCode = 400;
+            throw error;
+        }
     }
 
     const numExtra = Math.max(0, Number(extraAmount) || 0);
@@ -635,8 +685,9 @@ export const finishBookingService = async ({
                  payment_status = $7,
                  payment_mode = $8,
                  service_completed_at = COALESCE(service_completed_at, $9),
+                 completed_checklist = $10,
                  updated_at = CURRENT_TIMESTAMP
-             WHERE booking_id = $10`,
+             WHERE booking_id = $11`,
             [
                 finalBookingStatus,
                 numExtra,
@@ -647,6 +698,7 @@ export const finishBookingService = async ({
                 finalPaymentStatus,
                 finalPaymentMode,
                 completedAt,
+                expectedChecklist,
                 bookingId,
             ]
         );
@@ -768,6 +820,17 @@ export const recordBookingPayment = async ({
     }
 
     const booking = bookingCheck.rows[0];
+    if (booking.booking_status === "CANCELLED") {
+        const error = new Error("Cannot record payment for a cancelled booking");
+        error.statusCode = 400;
+        throw error;
+    }
+    if (!["IN_PROGRESS", "COMPLETED"].includes(booking.booking_status)) {
+        const error = new Error("Service must be started before recording payment");
+        error.statusCode = 400;
+        throw error;
+    }
+
     const payAmount = Number(amount);
     if (!payAmount || payAmount <= 0) {
         const error = new Error("Payment amount must be greater than zero");
