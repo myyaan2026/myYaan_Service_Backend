@@ -57,8 +57,8 @@ async function runLifecycleTests() {
             headers: partnerHeaders,
         });
         const preStartDetail = await preStartDetailRes.json();
-        if (preStartDetail.data?.actions?.canRecordCashPayment !== false || preStartDetail.data?.actions?.canRecordPayment !== false) {
-            throw new Error("Expected canRecordCashPayment and canRecordPayment to be false before starting service");
+        if ("canRecordCashPayment" in (preStartDetail.data?.actions || {}) || preStartDetail.data?.actions?.canRecordPayment !== false) {
+            throw new Error("Expected canRecordCashPayment to be removed and canRecordPayment to be false before starting service");
         }
 
         const preStartPayRes = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/payment`, {
