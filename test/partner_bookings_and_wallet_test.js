@@ -130,12 +130,14 @@ async function runTests() {
         // --- TEST 9: Finish Service with Extra Amount (₹200) ---
         console.log("\n--- TEST 9: POST /api/service-partners/bookings/" + testBookingId + "/finish with extra amount ---");
         // Base was 500, paid was 500, now adding 200 extra. Total = 700. Due = 200.
+        const checklist = startData.data?.service?.checklist || [];
         const finishRes = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/finish`, {
             method: "POST",
             headers,
             body: JSON.stringify({
                 extraAmount: 200,
                 extraAmountReason: "Brake wire replacement & clutch tuning",
+                completedChecklist: checklist,
             }),
         });
         const finishData = await finishRes.json();

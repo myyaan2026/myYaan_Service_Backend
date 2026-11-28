@@ -156,10 +156,18 @@ export const finishService = async (req, res, next) => {
         extraAmountReason = null,
         paymentMode = null,
         isCashCollected = false,
+        completedChecklist = null,
+        selectedChecklist = null,
+        checklist = null,
     } = req.body;
 
     if (extraAmount < 0) {
         return sendResponse(res, 400, "extraAmount cannot be negative");
+    }
+
+    const resolvedChecklist = completedChecklist ?? selectedChecklist ?? checklist ?? [];
+    if (!Array.isArray(resolvedChecklist)) {
+        return sendResponse(res, 400, "completedChecklist must be an array of checklist items");
     }
 
     try {
@@ -175,6 +183,7 @@ export const finishService = async (req, res, next) => {
             extraAmountReason,
             paymentMode,
             isCashCollected: Boolean(isCashCollected),
+            completedChecklist: resolvedChecklist,
         });
 
         return sendResponse(res, 200, "Service completed successfully", result);
