@@ -55,6 +55,7 @@ export const createDynamicUpiQrCode = async ({
                 return {
                     qrCodeId: data.id,
                     imageUrl: data.image_url,
+                    shortUrl: data.short_url || null,
                     amount: numAmount,
                     status: data.status,
                     provider: "RAZORPAY",
@@ -81,6 +82,32 @@ export const createDynamicUpiQrCode = async ({
         status: "ACTIVE",
         provider: "UPI_DYNAMIC_FALLBACK",
     };
+};
+
+/**
+ * Fetches payments received for a Razorpay QR code (used as a polling fallback if webhook is delayed).
+ */
+export const fetchRazorpayQrCodePayments = async (qrCodeId) => {
+    const keyId = process.env.RAZORPAY_KEY_ID;
+    const keySecret = process.env.RAZORPAY_KEY_SECRET;
+    if (!keyId || !keySecret || !qrCodeId || String(qrCodeId).startsWith("qr_sim_")) {
+        return [];
+    }
+
+    try {
+        const authHeader = "Basic " + Buffer.from(`${keyId}:${keySecret}`).toString("base64");
+        const response = await fetch(`https://api.razorpay.com/v1/payments/qr_codes/${encodeURIComponent(qrCodeId)}/payments`, {
+            method: "GET",
+            headers: { Authorization: authHeader },
+        });
+        const data = await response.json();
+        if (response.ok && Array.isArray(data.items)) {
+            return data.items;
+        }
+    } catch (err) {
+        console.error("[Razorpay] Error fetching QR code payments:", err.message);
+    }
+    return [];
 };
 
 /**

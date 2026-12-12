@@ -1,7 +1,7 @@
 import pool from "../../../config/db.js";
 import { sendFcmNotificationToUser, sendFcmNotificationToPartner } from "../../../utils/fcmNotification.js";
 import { creditPartnerWallet, debitPartnerWallet } from "../wallet/servicePartnerWalletModel.js";
-import { createDynamicUpiQrCode } from "../../../utils/razorpay.js";
+import { createDynamicUpiQrCode, fetchRazorpayQrCodePayments } from "../../../utils/razorpay.js";
 
 const BOOKING_SELECT_SQL = `
     SELECT sb.booking_id, sb.booking_number, sb.booking_date, sb.booking_time_slot,
@@ -118,6 +118,15 @@ const computeBookingWorkflow = ({
                 actions: { ...baseActions, canStartService: true },
             };
         }
+        if (serviceWorkCompletedAt && dueAmount > 0) {
+            return {
+                workflowStage: "AWAITING_PAYMENT",
+                actions: {
+                    ...baseActions,
+                    canRecordPayment: true,
+                },
+            };
+        }
         return {
             workflowStage: "SERVICE_IN_PROGRESS",
             actions: {
@@ -173,6 +182,15 @@ const computeBookingWorkflow = ({
         return {
             workflowStage: "BOOKING_CONFIRMED",
             actions: { ...baseActions, canStartService: true },
+        };
+    }
+    if (serviceWorkCompletedAt && dueAmount > 0) {
+        return {
+            workflowStage: "AWAITING_PAYMENT",
+            actions: {
+                ...baseActions,
+                canRecordPayment: true,
+            },
         };
     }
     return {
@@ -852,13 +870,95 @@ export const syncBookingWalletSettlement = async ({
 };
 
 /**
+ * Add or update extra amount on an IN_PROGRESS booking before completing the service.
+ */
+export const addBookingExtraAmount = async ({
+    serviceCenterId,
+    bookingId,
+    extraAmount,
+    extraAmountReason = null,
+}) => {
+    const check = await pool.query(
+        `SELECT * FROM service_bookings WHERE service_center_id = $1 AND booking_id = $2`,
+        [serviceCenterId, bookingId]
+    );
+
+    if (!check.rowCount) {
+        const error = new Error("Booking not found for this service centre");
+        error.statusCode = 404;
+        throw error;
+    }
+
+    const booking = check.rows[0];
+    if (booking.booking_status === "COMPLETED") {
+        const error = new Error("Cannot add extra amount to a completed booking");
+        error.statusCode = 400;
+        throw error;
+    }
+    if (booking.booking_status === "CANCELLED") {
+        const error = new Error("Cannot add extra amount to a cancelled booking");
+        error.statusCode = 400;
+        throw error;
+    }
+    if (booking.booking_status !== "IN_PROGRESS") {
+        const error = new Error("Service must be started before adding extra amount");
+        error.statusCode = 400;
+        throw error;
+    }
+
+    const numExtra = Math.max(0, Number(extraAmount) || 0);
+    const basePrice = Number(booking.base_price || 0);
+    const deliveryCharge = Number(booking.delivery_charge || 0);
+    const discountAmount = Number(booking.discount_amount || 0);
+    const commissionAmount = Number(booking.commission_amount || 0);
+
+    const grossCustomerAmount = Number((basePrice + deliveryCharge + commissionAmount + numExtra).toFixed(2));
+    const newTotalAmount = Math.max(0, Number((grossCustomerAmount - discountAmount).toFixed(2)));
+
+    const paidPaymentsRes = await pool.query(
+        `SELECT COALESCE(SUM(amount), 0)::numeric AS total_paid
+         FROM booking_payments
+         WHERE booking_id = $1 AND status = 'PAID'`,
+        [bookingId]
+    );
+    const totalPaidFromPayments = Number(paidPaymentsRes.rows[0]?.total_paid || 0);
+    const alreadyPrepaid = booking.payment_status === "PAID" ? Number(booking.final_amount || 0) : 0;
+    const paidAmount = Math.max(Number(booking.paid_amount || 0), totalPaidFromPayments, alreadyPrepaid);
+    const newDueAmount = Math.max(0, Number((newTotalAmount - paidAmount).toFixed(2)));
+    const newPaymentStatus = newDueAmount <= 0 ? "PAID" : (paidAmount > 0 ? "PARTIALLY_PAID" : "PENDING");
+
+    await pool.query(
+        `UPDATE service_bookings
+         SET extra_amount = $1,
+             extra_amount_reason = $2,
+             final_amount = $3,
+             paid_amount = $4,
+             due_amount = $5,
+             payment_status = $6,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE booking_id = $7`,
+        [
+            numExtra,
+            extraAmountReason !== undefined && extraAmountReason !== null ? String(extraAmountReason).trim() : booking.extra_amount_reason,
+            newTotalAmount,
+            paidAmount,
+            newDueAmount,
+            newPaymentStatus,
+            bookingId,
+        ]
+    );
+
+    return getPartnerBookingDetails({ serviceCenterId, bookingId });
+};
+
+/**
  * Finish service on a booking (adds extra amount, recalculates totals, generates QR or settles cash, sends push notification).
  */
 export const finishBookingService = async ({
     serviceCenterId,
     bookingId,
-    extraAmount = 0,
-    extraAmountReason = null,
+    extraAmount = undefined,
+    extraAmountReason = undefined,
     paymentMode = null,
     isCashCollected = false,
     completedChecklist = [],
@@ -927,7 +1027,13 @@ export const finishBookingService = async ({
         completionPhotos = validateVehiclePhotos(photos);
     }
 
-    const numExtra = Math.max(0, Number(extraAmount) || 0);
+    const resolvedExtra = (extraAmount !== undefined && extraAmount !== null)
+        ? Math.max(0, Number(extraAmount) || 0)
+        : Math.max(0, Number(booking.extra_amount || 0));
+    const resolvedExtraReason = (extraAmountReason !== undefined && extraAmountReason !== null)
+        ? String(extraAmountReason).trim()
+        : (booking.extra_amount_reason || null);
+    const numExtra = resolvedExtra;
     const basePrice = Number(booking.base_price || 0);
     const deliveryCharge = Number(booking.delivery_charge || 0);
     const discountAmount = Number(booking.discount_amount || 0);
@@ -943,8 +1049,7 @@ export const finishBookingService = async ({
 
     let finalPaymentStatus = booking.payment_status;
     let finalPaymentMode = booking.payment_mode;
-    // For PICK_N_DROP, physical service work is done, but booking stays IN_PROGRESS until vehicle is dropped and paid
-    const finalBookingStatus = isPickNDrop ? "IN_PROGRESS" : "COMPLETED";
+    let finalBookingStatus = "IN_PROGRESS";
 
     const isCashMode = !isPickNDrop && (isCashCollected === true || String(paymentMode).toUpperCase() === "CASH");
     let qrCode = null;
@@ -1002,14 +1107,20 @@ export const finishBookingService = async ({
             // User already paid full amount previously (e.g. at booking time)
             finalPaymentStatus = "PAID";
             finalPaymentMode = booking.payment_mode === "PAY_NOW" ? "ONLINE" : (booking.payment_mode || "ONLINE");
+            finalBookingStatus = isPickNDrop ? "IN_PROGRESS" : "COMPLETED";
         } else {
-            // Online mode: physical service complete, payment due online from customer
+            // Online mode or Pay Later: payment is still due -> keep IN_PROGRESS until paid
             finalPaymentStatus = paidAmount > 0 ? "PARTIALLY_PAID" : "PENDING";
             finalPaymentMode = "ONLINE";
+            finalBookingStatus = "IN_PROGRESS";
+        }
+
+        if (isCashMode && !isPickNDrop) {
+            finalBookingStatus = "COMPLETED";
         }
 
         const workCompletedAt = new Date();
-        const completedAt = isPickNDrop ? null : workCompletedAt;
+        const completedAt = finalBookingStatus === "COMPLETED" ? workCompletedAt : null;
 
         await client.query(
             `UPDATE service_bookings
@@ -1030,7 +1141,7 @@ export const finishBookingService = async ({
             [
                 finalBookingStatus,
                 numExtra,
-                extraAmountReason ? String(extraAmountReason).trim() : null,
+                resolvedExtraReason,
                 newTotalAmount,
                 paidAmount,
                 newDueAmount,
@@ -1070,6 +1181,12 @@ export const finishBookingService = async ({
                 amount: dueAmountForQr,
                 serviceCenterId,
             });
+            if (qrCode?.qrCodeId) {
+                await pool.query(
+                    `UPDATE service_bookings SET razorpay_qr_code_id = $1 WHERE booking_id = $2`,
+                    [qrCode.qrCodeId, bookingId]
+                );
+            }
         } catch (qrErr) {
             console.error("[Razorpay QR] Error creating dynamic QR code:", qrErr.message);
         }
@@ -1085,7 +1202,7 @@ export const finishBookingService = async ({
                 ? "Service Completed 🏁"
                 : `Service Ready - Payment Due: ₹${finalRemainingDue.toFixed(2)}`);
 
-        const reasonNote = extraAmountReason ? ` (${extraAmountReason})` : "";
+        const reasonNote = resolvedExtraReason ? ` (${resolvedExtraReason})` : "";
         const body = isPickNDrop
             ? `Service work on your vehicle (${booking.booking_number}) is complete at ${booking.service_center_name}. Partner is heading to drop your vehicle.${finalRemainingDue > 0 ? ` Total due on drop: ₹${finalRemainingDue.toFixed(2)}.` : ""}`
             : (finalPaymentStatus === "PAID"
@@ -1310,6 +1427,12 @@ export const submitVehicleDrop = async ({
                 amount: newDueAmount,
                 serviceCenterId,
             });
+            if (qrCode?.qrCodeId) {
+                await pool.query(
+                    `UPDATE service_bookings SET razorpay_qr_code_id = $1 WHERE booking_id = $2`,
+                    [qrCode.qrCodeId, bookingId]
+                );
+            }
         } catch (qrErr) {
             console.error("[Razorpay QR] Error creating dynamic QR code on drop:", qrErr.message);
         }
@@ -1570,6 +1693,37 @@ export const recordBookingPayment = async ({
  * Checks the real-time payment status of a booking (used by partner app when displaying QR code).
  */
 export const getBookingQrPaymentStatus = async ({ serviceCenterId, bookingId }) => {
+    const qrRow = await pool.query(
+        `SELECT razorpay_qr_code_id, due_amount, payment_status
+         FROM service_bookings
+         WHERE service_center_id = $1 AND booking_id = $2`,
+        [serviceCenterId, bookingId]
+    );
+    if (!qrRow.rowCount) {
+        const error = new Error("Booking not found");
+        error.statusCode = 404;
+        throw error;
+    }
+
+    const { razorpay_qr_code_id: qrCodeId, due_amount: rawDue, payment_status: rawPayStatus } = qrRow.rows[0];
+    if (qrCodeId && !String(qrCodeId).startsWith("qr_sim_") && rawPayStatus !== "PAID" && Number(rawDue || 0) > 0) {
+        const qrPayments = await fetchRazorpayQrCodePayments(qrCodeId);
+        const captured = qrPayments.find((p) => p.status === "captured");
+        if (captured) {
+            const paidRupees = Number(((captured.amount || 0) / 100).toFixed(2));
+            if (paidRupees > 0) {
+                await recordBookingPayment({
+                    serviceCenterId,
+                    bookingId,
+                    amount: Math.min(paidRupees, Number(rawDue)),
+                    paymentMode: "ONLINE",
+                    paymentMethod: String(captured.method || "UPI").toUpperCase(),
+                    transactionReference: captured.id,
+                });
+            }
+        }
+    }
+
     const booking = await getPartnerBookingDetails({ serviceCenterId, bookingId });
     if (!booking) {
         const error = new Error("Booking not found");
