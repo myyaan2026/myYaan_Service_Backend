@@ -112,13 +112,25 @@ async function runLifecycleTests() {
 
         const samplePhotos = { front: "med_front_lifecycle", back: "med_back_lifecycle" };
 
-        // Partner finishes service and adds ₹200 extra amount (mode: ONLINE)
-        const finishRes1 = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/finish`, {
+        // Partner adds ₹200 extra amount via dedicated endpoint before completing service
+        const extraRes1 = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/extra-amount`, {
             method: "POST",
             headers: partnerHeaders,
             body: JSON.stringify({
                 extraAmount: 200,
                 extraAmountReason: "Engine flush and coolant top-up",
+            }),
+        });
+        const extraData1 = await extraRes1.json();
+        if (extraRes1.status !== 200 || extraData1.data?.pricing?.dueAmount !== 200) {
+            throw new Error(`Expected 200 and dueAmount 200 from /extra-amount, got ${extraRes1.status}`);
+        }
+
+        // Partner finishes service (mode: ONLINE) -> stays IN_PROGRESS until paid
+        const finishRes1 = await fetch(`${baseUrl}/service-partners/bookings/${testBookingId}/finish`, {
+            method: "POST",
+            headers: partnerHeaders,
+            body: JSON.stringify({
                 paymentMode: "ONLINE",
                 completedChecklist: fullChecklist,
                 photos: samplePhotos,
@@ -130,8 +142,11 @@ async function runLifecycleTests() {
         console.log("Due amount to pay:", finishData1.data?.booking?.pricing?.dueAmount);
         console.log("QR Code generated:", Boolean(finishData1.data?.qrCode?.imageUrl));
 
-        if (finishData1.data?.booking?.bookingStatus !== "COMPLETED") {
-            throw new Error(`Expected bookingStatus COMPLETED while payment is due, got ${finishData1.data?.booking?.bookingStatus}`);
+        if (finishData1.data?.booking?.bookingStatus !== "IN_PROGRESS") {
+            throw new Error(`Expected bookingStatus IN_PROGRESS while payment is due, got ${finishData1.data?.booking?.bookingStatus}`);
+        }
+        if (finishData1.data?.booking?.workflowStage !== "AWAITING_PAYMENT") {
+            throw new Error(`Expected workflowStage AWAITING_PAYMENT, got ${finishData1.data?.booking?.workflowStage}`);
         }
         if (finishData1.data?.booking?.pricing?.dueAmount !== 200) {
             throw new Error(`Expected dueAmount 200, got ${finishData1.data?.booking?.pricing?.dueAmount}`);

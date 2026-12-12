@@ -6,6 +6,7 @@ import {
     markPartnerReachedLocation,
     submitVehiclePickup,
     startBookingService,
+    addBookingExtraAmount,
     finishBookingService,
     submitVehicleDrop,
     recordBookingPayment,
@@ -199,6 +200,42 @@ export const startService = async (req, res, next) => {
 };
 
 /**
+ * POST /api/service-partners/bookings/:bookingId/extra-amount
+ * Partner adds or updates extra amount before completing the service.
+ */
+export const addExtraAmount = async (req, res, next) => {
+    const bookingId = positiveId(req.params.bookingId);
+    if (!bookingId) {
+        return sendResponse(res, 400, "bookingId must be a positive integer");
+    }
+
+    const { extraAmount, extraAmountReason = null } = req.body || {};
+    if (extraAmount === undefined || extraAmount === null || Number.isNaN(Number(extraAmount)) || Number(extraAmount) < 0) {
+        return sendResponse(res, 400, "extraAmount must be a non-negative number");
+    }
+
+    try {
+        const serviceCenterId = await resolveServiceCenterId(req);
+        if (!serviceCenterId) {
+            return sendResponse(res, 404, "Active service centre not found. Please complete address first.");
+        }
+
+        const data = await addBookingExtraAmount({
+            serviceCenterId,
+            bookingId,
+            extraAmount: Number(extraAmount),
+            extraAmountReason,
+        });
+        return sendResponse(res, 200, "Extra amount updated successfully", data);
+    } catch (error) {
+        if (error.statusCode) {
+            return sendResponse(res, error.statusCode, error.message);
+        }
+        return next(error);
+    }
+};
+
+/**
  * POST /api/service-partners/bookings/:bookingId/finish
  * Partner finishes the service, optionally adds extra amount, and triggers FCM notification.
  */
@@ -209,8 +246,8 @@ export const finishService = async (req, res, next) => {
     }
 
     const {
-        extraAmount = 0,
-        extraAmountReason = null,
+        extraAmount = undefined,
+        extraAmountReason = undefined,
         paymentMode = null,
         isCashCollected = false,
         completedChecklist = null,
@@ -219,7 +256,7 @@ export const finishService = async (req, res, next) => {
         photos = null,
     } = req.body;
 
-    if (extraAmount < 0) {
+    if (extraAmount !== undefined && extraAmount !== null && Number(extraAmount) < 0) {
         return sendResponse(res, 400, "extraAmount cannot be negative");
     }
 
@@ -237,7 +274,7 @@ export const finishService = async (req, res, next) => {
         const result = await finishBookingService({
             serviceCenterId,
             bookingId,
-            extraAmount: Number(extraAmount) || 0,
+            extraAmount: extraAmount !== undefined && extraAmount !== null ? Number(extraAmount) : undefined,
             extraAmountReason,
             paymentMode,
             isCashCollected: Boolean(isCashCollected),
@@ -245,7 +282,10 @@ export const finishService = async (req, res, next) => {
             photos: photos || req.body || null,
         });
 
-        return sendResponse(res, 200, "Service completed successfully", result);
+        const msg = result.booking?.bookingStatus === "COMPLETED"
+            ? "Service completed successfully"
+            : "Service work completed. Waiting for customer payment";
+        return sendResponse(res, 200, msg, result);
     } catch (error) {
         if (error.statusCode) {
             return sendResponse(res, error.statusCode, error.message);

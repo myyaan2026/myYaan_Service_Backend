@@ -8,6 +8,7 @@ import {
     reachLocation,
     pickupVehicle,
     startService,
+    addExtraAmount,
     finishService,
     dropVehicle,
     recordPayment,
@@ -32,6 +33,7 @@ router.get("/service-partners/bookings/:bookingId", ...partnerOnly, getBookingDe
 router.post("/service-partners/bookings/:bookingId/reach-location", ...partnerOnly, reachLocation);
 router.post("/service-partners/bookings/:bookingId/pickup", ...partnerOnly, pickupVehicle);
 router.post("/service-partners/bookings/:bookingId/start", ...partnerOnly, startService);
+router.post("/service-partners/bookings/:bookingId/extra-amount", ...partnerOnly, addExtraAmount);
 router.post("/service-partners/bookings/:bookingId/finish", ...partnerOnly, finishService);
 router.post("/service-partners/bookings/:bookingId/drop", ...partnerOnly, dropVehicle);
 router.post("/service-partners/bookings/:bookingId/payment", ...partnerOnly, recordPayment);

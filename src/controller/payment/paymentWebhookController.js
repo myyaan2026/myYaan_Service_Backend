@@ -11,9 +11,10 @@ export const handleRazorpayWebhook = async (req, res, next) => {
         const signature = req.headers["x-razorpay-signature"];
         const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
 
-        // If webhook secret is configured, verify HMAC signature
+        // If webhook secret is configured, verify HMAC signature against raw request body
         if (webhookSecret && signature) {
-            const isValid = verifyRazorpayWebhookSignature(JSON.stringify(req.body), signature, webhookSecret);
+            const payloadToVerify = req.rawBody || JSON.stringify(req.body);
+            const isValid = verifyRazorpayWebhookSignature(payloadToVerify, signature, webhookSecret);
             if (!isValid) {
                 console.warn("[Razorpay Webhook] Invalid webhook signature detected.");
                 return res.status(400).json({ status: "error", message: "Invalid signature" });
@@ -44,14 +45,30 @@ export const handleRazorpayWebhook = async (req, res, next) => {
         }
 
         if (bookingId && amount && Number(amount) > 0) {
-            // Find service center id for this booking
+            // Idempotency check: skip if paymentId already recorded or booking already fully paid
+            if (paymentId) {
+                const existingPay = await pool.query(
+                    `SELECT 1 FROM booking_payments WHERE razorpay_payment_id = $1 LIMIT 1`,
+                    [paymentId]
+                );
+                if (existingPay.rowCount) {
+                    return res.status(200).json({ status: "ok", message: "Payment already recorded" });
+                }
+            }
+
+            // Find service center id and due amount for this booking
             const bCheck = await pool.query(
-                `SELECT service_center_id FROM service_bookings WHERE booking_id = $1`,
+                `SELECT service_center_id, due_amount, payment_status FROM service_bookings WHERE booking_id = $1`,
                 [bookingId]
             );
 
             if (bCheck.rowCount) {
-                const serviceCenterId = bCheck.rows[0].service_center_id;
+                const row = bCheck.rows[0];
+                if (row.payment_status === "PAID" || Number(row.due_amount || 0) <= 0) {
+                    return res.status(200).json({ status: "ok", message: "Booking already paid" });
+                }
+
+                const serviceCenterId = row.service_center_id;
                 await recordBookingPayment({
                     serviceCenterId,
                     bookingId: Number(bookingId),
